@@ -157,12 +157,25 @@ function renderProgramsTable() {
       <td style="color:var(--text-secondary); font-size:12px;">${escapeHtml(p.install_date)}</td>
       <td style="text-align:right;">
         <div style="display:flex; gap:6px; justify-content:flex-end;">
-          <button class="btn btn-sm btn-secondary" title="Caçar pastas órfãs e chaves de registro residuais" onclick="scanLeftoversForApp(${JSON.stringify(p.name).replace(/"/g, '&quot;')}, ${JSON.stringify(p.publisher).replace(/"/g, '&quot;')})">Deep Clean</button>
-          <button class="btn btn-sm btn-danger" onclick="uninstallProgram(${JSON.stringify(p.uninstall_string).replace(/"/g, '&quot;')}, ${JSON.stringify(p.name).replace(/"/g, '&quot;')})">${p.is_ghost ? "Remover Órfão" : "Desinstalar"}</button>
+          <button class="btn btn-sm btn-secondary prog-deep-clean-btn" data-fidx="${idx}" title="Caçar pastas órfãs e chaves de registro residuais">Deep Clean</button>
+          <button class="btn btn-sm btn-danger prog-uninstall-btn" data-fidx="${idx}">${p.is_ghost ? "Remover Órfão" : "Desinstalar"}</button>
         </div>
       </td>
     </tr>
   `).join("");
+
+  tbody.querySelectorAll(".prog-deep-clean-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const p = filtered[Number(btn.getAttribute("data-fidx"))];
+      if (p) scanLeftoversForApp(p.name, p.publisher || "");
+    });
+  });
+  tbody.querySelectorAll(".prog-uninstall-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const p = filtered[Number(btn.getAttribute("data-fidx"))];
+      if (p) uninstallProgram(p.uninstall_string, p.name);
+    });
+  });
 }
 
 async function uninstallProgram(uninstallString, appName) {
@@ -344,7 +357,7 @@ async function scanLeftoversForApp(appName, publisher = "") {
     updateLeftoversSelectedTotal();
 
   } catch (e) {
-    list.innerHTML = `<div style="text-align:center; padding:20px; color:var(--text-secondary); font-size:12.5px;">Erro ao escanear sobras: ${e.message}</div>`;
+    list.innerHTML = `<div style="text-align:center; padding:20px; color:var(--text-secondary); font-size:12.5px;">Erro ao escanear sobras: ${escapeHtml(e && e.message ? e.message : String(e))}</div>`;
   }
 }
 

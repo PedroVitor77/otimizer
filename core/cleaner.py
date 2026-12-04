@@ -470,6 +470,9 @@ def clean_junk(selected_ids: List[str], record_in_history: bool = True) -> Dict[
             for pat in cat["patterns"]:
                 for matched in glob.glob(pat):
                     try:
+                        if _is_path_link_or_junction(Path(matched)):
+                            cat_skipped += 1
+                            continue
                         sz = os.path.getsize(matched)
                         os.remove(matched)
                         cat_freed += sz

@@ -24,39 +24,52 @@ def test_version_single_source_of_truth():
 
 def test_local_ui_middleware_blocks_untrusted_host_and_origin():
     client = TestClient(pulse_app.app, base_url="http://127.0.0.1:8765")
+    auth_hdr = {"X-PulsePC-Token": pulse_app.API_SESSION_TOKEN}
 
-    ok = client.get("/api/history")
+    # Unauthenticated local requests must be rejected (prevents local LPE)
+    assert client.get("/").status_code == 403
+    assert client.get("/api/history").status_code == 403
+
+    ok = client.get("/api/history", headers=auth_hdr)
     assert ok.status_code == 200
+    assert ok.headers.get("x-content-type-options") == "nosniff"
+    assert ok.headers.get("x-frame-options") == "DENY"
+    assert "default-src 'self'" in (ok.headers.get("content-security-policy") or "")
 
-    bad_host = client.get("/api/history", headers={"Host": "evil.example:8765"})
+    bad_host = client.get("/api/history", headers={**auth_hdr, "Host": "evil.example:8765"})
     assert bad_host.status_code == 403
 
     bad_origin = client.post(
         "/api/settings/tray",
         json={"minimize_to_tray": True},
-        headers={"Origin": "https://attacker.invalid"},
+        headers={**auth_hdr, "Origin": "https://attacker.invalid"},
     )
     assert bad_origin.status_code == 403
 
     cross_site = client.post(
         "/api/settings/tray",
         json={"minimize_to_tray": True},
-        headers={"Sec-Fetch-Site": "cross-site"},
+        headers={**auth_hdr, "Sec-Fetch-Site": "cross-site"},
     )
     assert cross_site.status_code == 403
 
 
 def test_index_and_modular_js_served():
     client = TestClient(pulse_app.app, base_url="http://127.0.0.1:8765")
-    resp = client.get("/")
+    resp = client.get(f"/?token={pulse_app.API_SESSION_TOKEN}")
     assert resp.status_code == 200
+    assert 'name="pulsepc-token"' in resp.text
     assert "/static/app.js" not in resp.text
+
+    # Cookie issued on authenticated bootstrap allows subsequent API calls cleanly
+    assert client.get("/api/history").status_code == 200
 
     expected_modules = [
         "/static/js/core.js",
         "/static/js/dashboard.js",
         "/static/js/cleaner.js",
         "/static/js/games.js",
+        "/static/js/aim_trainer.js",
         "/static/js/peripherals.js",
         "/static/js/optimizer.js",
         "/static/js/manager.js",
@@ -89,6 +102,11 @@ def test_index_and_modular_js_served():
         "gamepadStickLeft",
         "gp-controller-svg",
         "gp-device-select",
+        "sub-aim-trainer",
+        "aimTrainerCanvas",
+        "aim-arena-shell",
+        "aim-edpi-card",
+        "edpi-source-game",
         "monitorGhostingCanvas",
         "pixel-test-overlay",
     ):

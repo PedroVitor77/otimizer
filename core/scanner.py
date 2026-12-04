@@ -4,7 +4,8 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
-from typing import Any, Dict, List, Optional, Tuple
+import threading
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from send2trash import send2trash
 
@@ -38,6 +39,35 @@ PROTECTED_FILENAMES = {
 
 PROTECTED_EXTENSIONS = {".sys", ".dll", ".drv", ".ocx", ".efi"}
 
+_scanner_lock = threading.Lock()
+_allowed_scanner_paths: Set[str] = set()
+
+
+def _norm_scan_path(filepath: str) -> str:
+    return os.path.normcase(os.path.abspath(filepath))
+
+
+def _remember_scanned_paths(paths: List[str]) -> None:
+    with _scanner_lock:
+        for p in paths:
+            if p:
+                _allowed_scanner_paths.add(_norm_scan_path(p))
+
+
+def _is_unc_path(filepath: str) -> bool:
+    s = (filepath or "").strip()
+    return s.startswith("\\\\") or s.startswith("//")
+
+
+def _is_path_reparse_or_link(filepath: str) -> bool:
+    try:
+        if os.path.islink(filepath):
+            return True
+        st = os.lstat(filepath)
+        return bool(getattr(st, "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return False
+
 
 def classify_file(filepath: str) -> str:
     ext = os.path.splitext(filepath)[1].lower()
@@ -47,8 +77,7 @@ def classify_file(filepath: str) -> str:
     return "Outros Arquivos"
 
 
-def is_protected_file(filepath: str) -> Tuple[bool, str]:
-    norm_path = os.path.normcase(os.path.abspath(filepath))
+def _check_single_path_protected(norm_path: str) -> Tuple[bool, str]:
     fname = os.path.basename(norm_path)
     ext = os.path.splitext(norm_path)[1].lower()
 
@@ -62,10 +91,34 @@ def is_protected_file(filepath: str) -> Tuple[bool, str]:
     if ext in PROTECTED_EXTENSIONS:
         return True, f"Biblioteca ou driver de sistema ({ext})"
 
-    # Also protect Microsoft / Windows folders inside AppData if critical
     local_app = os.path.normcase(os.environ.get("LOCALAPPDATA", ""))
     if local_app and norm_path.startswith(os.path.normcase(os.path.join(local_app, "Microsoft", "WindowsApps"))):
         return True, "Executável de aplicativo da Microsoft Store"
+
+    return False, ""
+
+
+def is_protected_file(filepath: str) -> Tuple[bool, str]:
+    if not filepath or "\x00" in filepath:
+        return True, "Caminho inválido"
+    if _is_unc_path(filepath):
+        return True, "Caminhos de rede (UNC) são bloqueados por segurança"
+    if _is_path_reparse_or_link(filepath):
+        return True, "Link simbólico ou junction bloqueado por segurança"
+
+    abs_norm = os.path.normcase(os.path.abspath(filepath))
+    prot, reason = _check_single_path_protected(abs_norm)
+    if prot:
+        return True, reason
+
+    try:
+        real_norm = os.path.normcase(os.path.realpath(filepath))
+        if real_norm != abs_norm:
+            prot_r, reason_r = _check_single_path_protected(real_norm)
+            if prot_r:
+                return True, reason_r
+    except OSError:
+        return True, "Não foi possível resolver o caminho real do arquivo"
 
     return False, ""
 
@@ -197,6 +250,8 @@ def scan_large_files(
         for fld, sz in sorted(folder_totals.items(), key=lambda x: x[1], reverse=True)[:8]
     ]
 
+    _remember_scanned_paths([f["path"] for f in top_files if not f.get("protected")])
+
     return {
         "target_path": target_path,
         "min_size_mb": min_size_mb,
@@ -211,6 +266,8 @@ def scan_large_files(
 
 
 def open_in_explorer(filepath: str) -> Dict[str, Any]:
+    if not filepath or _is_unc_path(filepath) or any(ch in filepath for ch in ("\r", "\n", "\x00")):
+        return {"success": False, "message": "Caminho inválido ou bloqueado por segurança."}
     norm_path = os.path.abspath(filepath)
     if not os.path.exists(norm_path):
         return {"success": False, "message": "Arquivo ou pasta não encontrado."}
@@ -229,8 +286,17 @@ def remove_files_safe(filepaths: List[str], permanent: bool = False) -> Dict[str
     bytes_freed = 0
     errors: List[str] = []
 
+    with _scanner_lock:
+        allowed_snapshot = set(_allowed_scanner_paths)
+
     for fp in filepaths:
+        if not fp or _is_unc_path(fp):
+            errors.append("Caminho inválido ou de rede ignorado por segurança.")
+            continue
         norm_fp = os.path.abspath(fp)
+        if os.path.normcase(norm_fp) not in allowed_snapshot:
+            errors.append(f"Bloqueado ({os.path.basename(norm_fp)}): arquivo não pertence à última varredura.")
+            continue
         if not os.path.exists(norm_fp):
             continue
         protected, reason = is_protected_file(norm_fp)
@@ -238,7 +304,7 @@ def remove_files_safe(filepaths: List[str], permanent: bool = False) -> Dict[str
             errors.append(f"Bloqueado pela trava de segurança ({os.path.basename(norm_fp)}): {reason}")
             continue
         try:
-            fsize = os.path.getsize(norm_fp)
+            fsize = os.lstat(norm_fp).st_size
             if permanent:
                 os.chmod(norm_fp, 0o666)
                 os.remove(norm_fp)
@@ -435,6 +501,8 @@ def scan_duplicates(
             )
 
     duplicate_groups.sort(key=lambda g: g["wasted_bytes"], reverse=True)
+    top_groups = duplicate_groups[:100]
+    _remember_scanned_paths([f["path"] for g in top_groups for f in g["files"]])
 
     return {
         "scan_roots": scan_roots,
@@ -443,5 +511,5 @@ def scan_duplicates(
         "total_extra_copies": total_extra_copies,
         "total_wasted_bytes": total_wasted_bytes,
         "total_wasted_formatted": format_bytes(total_wasted_bytes),
-        "groups": duplicate_groups[:100],
+        "groups": top_groups,
     }

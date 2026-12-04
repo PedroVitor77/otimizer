@@ -1,3 +1,30 @@
+// Session auth bootstrap: strip ?token= from URL bar and attach X-PulsePC-Token to /api/* fetches
+(function initSessionAuth() {
+  try {
+    if (window.location.search && window.location.search.includes("token=")) {
+      window.history.replaceState(null, "", window.location.pathname || "/");
+    }
+  } catch (e) {}
+  const meta = document.querySelector('meta[name="pulsepc-token"]');
+  const sessionToken = meta ? (meta.getAttribute("content") || "") : "";
+  if (!sessionToken || typeof window.fetch !== "function") return;
+  const origFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    const url = typeof input === "string" ? input : (input && input.url ? input.url : "");
+    if (url.startsWith("/api/") || url.startsWith(window.location.origin + "/api/")) {
+      const nextInit = Object.assign({}, init || {});
+      const headers = new Headers(nextInit.headers || (input && input.headers) || {});
+      if (!headers.has("X-PulsePC-Token")) {
+        headers.set("X-PulsePC-Token", sessionToken);
+      }
+      nextInit.headers = headers;
+      nextInit.credentials = "same-origin";
+      return origFetch(input, nextInit);
+    }
+    return origFetch(input, init);
+  };
+})();
+
 // State
 const HISTORY_LEN = 90;
 const cpuHistory = [];
@@ -46,6 +73,9 @@ function switchTab(tabId) {
   if (tabId !== "tab-peripherals" && typeof onPeripheralsTabLeave === "function") {
     onPeripheralsTabLeave();
   }
+  if (tabId !== "tab-games" && typeof onAimTrainerLeave === "function") {
+    onAimTrainerLeave();
+  }
 
   // Lazy load tab data when switching
   if (tabId === "tab-optimizer") {
@@ -56,9 +86,12 @@ function switchTab(tabId) {
   } else if (tabId === "tab-games") {
     pollGamerTelemetry();
     loadGamerTweaks();
-    const mon = document.getElementById("sub-gamer-monitor");
-    if (!mon || mon.style.display === "none") {
+    const est = document.getElementById("sub-fps-estimator");
+    const aim = document.getElementById("sub-aim-trainer");
+    if (est && est.style.display !== "none") {
       loadGames();
+    } else if (aim && aim.style.display !== "none" && typeof onAimTrainerEnter === "function") {
+      onAimTrainerEnter();
     }
   } else if (tabId === "tab-peripherals") {
     if (typeof onPeripheralsTabEnter === "function") onPeripheralsTabEnter();
@@ -84,7 +117,7 @@ function switchPeripheralsSubTab(subId, btnEl) {
 }
 
 function switchGamesSubTab(subId, btnEl) {
-  ["sub-gamer-monitor", "sub-fps-estimator"].forEach(id => {
+  ["sub-gamer-monitor", "sub-fps-estimator", "sub-aim-trainer"].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.style.display = id === subId ? "block" : "none";
   });
@@ -93,11 +126,17 @@ function switchGamesSubTab(subId, btnEl) {
     btnEl.classList.add("active");
   }
 
+  if (subId !== "sub-aim-trainer" && typeof onAimTrainerLeave === "function") {
+    onAimTrainerLeave();
+  }
+
   if (subId === "sub-gamer-monitor") {
     pollGamerTelemetry();
     loadGamerTweaks();
   } else if (subId === "sub-fps-estimator") {
     loadGames();
+  } else if (subId === "sub-aim-trainer") {
+    if (typeof onAimTrainerEnter === "function") onAimTrainerEnter();
   }
 }
 
@@ -571,7 +610,8 @@ const COMMAND_PALETTE_ITEMS = [
   { title: "Otimização rápida (Super Boost)", desc: "Limpar memória e aplicar otimização imediata", tag: "Ação", run: () => typeof runQuickBoost === "function" && runQuickBoost() },
   { title: "Purga de Memória Standby", desc: "Liberar cache standby da RAM sem reiniciar", tag: "Ação", run: () => typeof purgeStandbyListQuick === "function" && purgeStandbyListQuick() },
   { title: "Ativar / Ocultar Overlay HUD", desc: "Alternar barra flutuante gamer no topo da tela", tag: "Ação", run: () => typeof toggleFloatingGamerHUD === "function" && toggleFloatingGamerHUD() },
-  { title: "Calculadora & Estimativa de FPS", desc: "Simular FPS estimado por placa de vídeo e CPU", tag: "Gamer", run: () => { switchTab("tab-games"); switchGamesSubTab("sub-fps-estimator", document.getElementById("btn-sub-fps-estimator")); } }
+  { title: "Calculadora & Estimativa de FPS", desc: "Simular FPS estimado por placa de vídeo e CPU", tag: "Gamer", run: () => { switchTab("tab-games"); switchGamesSubTab("sub-fps-estimator", document.getElementById("btn-sub-fps-estimator")); } },
+  { title: "Aim Trainer (Treino de Mira)", desc: "Grid, Precisão, Flick, Spider, Track e Sobrevivência com patentes e mapa de cliques", tag: "Gamer", run: () => { switchTab("tab-games"); switchGamesSubTab("sub-aim-trainer", document.getElementById("btn-sub-aim-trainer")); } }
 ];
 
 let cmdFiltered = COMMAND_PALETTE_ITEMS.slice();

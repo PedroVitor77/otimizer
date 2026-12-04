@@ -237,15 +237,22 @@ function renderLargeFiles(data, minSizeMb) {
 
   const topFoldersEl = document.getElementById("lf-top-folders");
   if (data.top_folders && data.top_folders.length) {
-    topFoldersEl.innerHTML = data.top_folders.slice(0, 5).map(f => `
+    const topFive = data.top_folders.slice(0, 5);
+    topFoldersEl.innerHTML = topFive.map((f, idx) => `
       <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-bottom:1px solid var(--line); font-size:12px;">
         <span class="path-cell" style="max-width:340px;" title="${escapeHtml(f.folder)}">${escapeHtml(f.folder)}</span>
         <div style="display:flex; align-items:center; gap:8px;">
           <strong style="color:var(--accent-cyan);">${escapeHtml(f.size_formatted)}</strong>
-          <button class="btn btn-sm btn-secondary" style="padding:3px 7px;" onclick="openPathInExplorer(${JSON.stringify(f.folder).replace(/"/g, '&quot;')})">Abrir</button>
+          <button class="btn btn-sm btn-secondary lf-open-folder-btn" data-idx="${idx}" style="padding:3px 7px;">Abrir</button>
         </div>
       </div>
     `).join("");
+    topFoldersEl.querySelectorAll(".lf-open-folder-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const item = topFive[Number(btn.getAttribute("data-idx"))];
+        if (item) openPathInExplorer(item.folder);
+      });
+    });
   } else {
     topFoldersEl.innerHTML = `<div style="font-size:12.5px; color:var(--text-secondary);">Sem pastas acumuladas.</div>`;
   }
@@ -437,13 +444,21 @@ function renderDuplicates(data) {
             </div>
             <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
               <span style="font-size:11px; color:var(--text-muted);">${escapeHtml(f.modified)}</span>
-              <button class="btn btn-sm btn-secondary" style="padding:3px 8px;" onclick="openPathInExplorer(${JSON.stringify(f.path).replace(/"/g, '&quot;')})">Pasta</button>
+              <button class="btn btn-sm btn-secondary dup-open-btn" data-group="${gi}" data-file="${fi}" style="padding:3px 8px;">Pasta</button>
             </div>
           </div>
         `).join("")}
       </div>
     </div>
   `).join("");
+
+  container.querySelectorAll(".dup-open-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const grp = lastDupGroups[Number(btn.getAttribute("data-group"))];
+      const file = grp && grp.files ? grp.files[Number(btn.getAttribute("data-file"))] : null;
+      if (file) openPathInExplorer(file.path);
+    });
+  });
 }
 
 function autoSelectDuplicateCopies() {

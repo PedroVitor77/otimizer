@@ -1,6 +1,7 @@
 import ctypes
 import os
 from pathlib import Path
+import secrets
 import socket
 import sys
 import threading
@@ -38,7 +39,7 @@ if sys.stderr is None:
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import psutil
@@ -97,27 +98,67 @@ psutil.cpu_percent(interval=None, percpu=True)
 app = FastAPI(title="PulsePC Otimizador Pro", version=APP_VERSION)
 
 LOCAL_HOSTNAMES = {"127.0.0.1", "localhost"}
+API_SESSION_TOKEN = secrets.token_urlsafe(32)
+_SESSION_COOKIE = "pulsepc_session"
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'"
+)
+
+
+def _is_valid_session(request: Request) -> bool:
+    hdr = request.headers.get("x-pulsepc-token") or ""
+    if hdr and secrets.compare_digest(hdr, API_SESSION_TOKEN):
+        return True
+    cookie = request.cookies.get(_SESSION_COOKIE) or ""
+    if cookie and secrets.compare_digest(cookie, API_SESSION_TOKEN):
+        return True
+    return False
+
+
+def _apply_security_headers(response, path: str) -> None:
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = _CSP_HEADER
+    if path == "/" or path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
 
 
 @app.middleware("http")
 async def only_local_ui(request: Request, call_next):
-    """Block other websites (and DNS rebinding) from driving the API.
-
-    The UI is served from this same server, so its requests are same-origin. A page on any
-    other site open in the user's browser could otherwise POST to 127.0.0.1 and delete files,
-    kill processes or launch commands.
-    """
-    if request.url.path.startswith("/api/"):
+    """Block other websites (DNS rebinding/CSRF) and unauthenticated local processes."""
+    path = request.url.path
+    if path.startswith("/api/"):
         host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
         if host not in LOCAL_HOSTNAMES:
-            return JSONResponse({"detail": "Host não permitido."}, status_code=403)
+            resp = JSONResponse({"detail": "Host não permitido."}, status_code=403)
+            _apply_security_headers(resp, path)
+            return resp
         origin = request.headers.get("origin")
         if origin and origin != "null":
             if urlsplit(origin).netloc.lower() != (request.headers.get("host") or "").lower():
-                return JSONResponse({"detail": "Origem não permitida."}, status_code=403)
+                resp = JSONResponse({"detail": "Origem não permitida."}, status_code=403)
+                _apply_security_headers(resp, path)
+                return resp
         elif origin == "null" or request.headers.get("sec-fetch-site") == "cross-site":
-            return JSONResponse({"detail": "Origem não permitida."}, status_code=403)
-    return await call_next(request)
+            resp = JSONResponse({"detail": "Origem não permitida."}, status_code=403)
+            _apply_security_headers(resp, path)
+            return resp
+        if not _is_valid_session(request):
+            resp = JSONResponse({"detail": "Token de sessão inválido ou ausente."}, status_code=403)
+            _apply_security_headers(resp, path)
+            return resp
+    response = await call_next(request)
+    _apply_security_headers(response, path)
+    return response
 
 app.mount("/static", StaticFiles(directory=str(UI_DIR)), name="static")
 
@@ -213,8 +254,25 @@ class NodeModulesCleanRequest(BaseModel):
 
 # --- Routes ---
 @app.get("/")
-def serve_index():
-    return FileResponse(str(UI_DIR / "index.html"))
+def serve_index(request: Request, token: Optional[str] = None):
+    token_ok = bool(token and secrets.compare_digest(token, API_SESSION_TOKEN))
+    if not token_ok and not _is_valid_session(request):
+        return JSONResponse(
+            {"detail": "Acesso restrito à janela oficial do PulsePC."},
+            status_code=403,
+        )
+    html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    meta_tag = f'  <meta name="pulsepc-token" content="{API_SESSION_TOKEN}" />\n</head>'
+    html = html.replace("</head>", meta_tag, 1)
+    resp = HTMLResponse(content=html)
+    resp.set_cookie(
+        key=_SESSION_COOKIE,
+        value=API_SESSION_TOKEN,
+        httponly=True,
+        samesite="strict",
+        path="/",
+    )
+    return resp
 
 
 @app.get("/api/metrics")
@@ -637,7 +695,15 @@ def api_software_updater_cancel():
     return {"cancelled": cancel_software_upgrade()}
 
 
-def find_free_port(preferred: int = 8765) -> int:
+def find_free_port(preferred: int = 0) -> int:
+    # Prefer an OS-assigned random ephemeral port so other local processes cannot guess it.
+    if preferred == 0:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                return int(s.getsockname()[1])
+        except OSError:
+            preferred = 8765
     for port in range(preferred, preferred + 50):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             try:
@@ -702,8 +768,9 @@ def main():
     # Start background auto game detector
     booster.start()
 
-    port = find_free_port(8765)
+    port = find_free_port(0)
     url = f"http://127.0.0.1:{port}"
+    launch_url = f"{url}/?token={API_SESSION_TOKEN}"
 
     server_thread = threading.Thread(target=start_server, args=(port,), daemon=True)
     server_thread.start()
@@ -712,7 +779,11 @@ def main():
     server_ready = False
     for _ in range(80):
         try:
-            with urllib.request.urlopen(f"{url}/api/history", timeout=0.5) as resp:
+            req = urllib.request.Request(
+                f"{url}/api/history",
+                headers={"X-PulsePC-Token": API_SESSION_TOKEN},
+            )
+            with urllib.request.urlopen(req, timeout=0.5) as resp:
                 if resp.status == 200:
                     server_ready = True
                     break
@@ -730,7 +801,7 @@ def main():
             win_title = "PulsePC - Diagnostico de Saude e Otimizador Pro"
             window = webview.create_window(
                 title=win_title,
-                url=url,
+                url=launch_url,
                 width=1340,
                 height=860,
                 min_size=(1024, 700),
@@ -746,7 +817,7 @@ def main():
             print(f"[Aviso] Nao foi possivel abrir janela nativa pywebview ({e}). Abrindo no navegador...")
 
     print(f"Abrindo PulsePC no navegador: {url}")
-    webbrowser.open(url)
+    webbrowser.open(launch_url)
     try:
         while True:
             time.sleep(1)

@@ -5,8 +5,9 @@ from ctypes import wintypes
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
-import tempfile
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -14,8 +15,13 @@ import winreg
 
 import send2trash
 
-from core.health import format_bytes
+from core.health import format_bytes, is_admin
 from core.history import record_action
+
+_UNSAFE_UNINSTALL_CHARS = set("&|;<>^\r\n`")
+_BLOCKED_UNINSTALL_BINS = {
+    "cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe",
+}
 
 UNINSTALL_REGISTRY_ROOTS = [
     (
@@ -136,6 +142,51 @@ def get_installed_programs() -> List[Dict[str, Any]]:
     return programs
 
 
+def _parse_uninstall_command(uninstall_string: str) -> Optional[List[str]]:
+    """Parse a Windows registry UninstallString into an argv list without shell=True."""
+    raw = os.path.expandvars((uninstall_string or "").strip())
+    if not raw or (_UNSAFE_UNINSTALL_CHARS & set(raw)):
+        return None
+
+    exe_cand = _extract_uninstaller_exe(raw)
+    if exe_cand and Path(exe_cand).exists():
+        # Preserve unquoted paths containing spaces by slicing after the matched executable
+        idx = raw.lower().find(exe_cand.lower())
+        if idx != -1:
+            end_idx = idx + len(exe_cand)
+            if end_idx < len(raw) and raw[end_idx] == '"':
+                end_idx += 1
+            rest = raw[end_idx:].strip()
+            try:
+                args = [a.strip('"') for a in shlex.split(rest, posix=False)] if rest else []
+            except ValueError:
+                return None
+            argv = [exe_cand] + args
+        else:
+            argv = [exe_cand]
+    else:
+        try:
+            argv = [a.strip('"') for a in shlex.split(raw, posix=False)]
+        except ValueError:
+            return None
+
+    if not argv or not argv[0]:
+        return None
+
+    exe_name = Path(argv[0]).name.lower()
+    if exe_name in _BLOCKED_UNINSTALL_BINS:
+        return None
+
+    resolved_exe = argv[0] if Path(argv[0]).exists() else shutil.which(argv[0])
+    if not resolved_exe:
+        return None
+    if Path(resolved_exe).suffix.lower() not in (".exe", ".msi"):
+        return None
+
+    argv[0] = resolved_exe
+    return argv
+
+
 def launch_uninstaller(uninstall_string: str, app_name: str = "") -> Dict[str, Any]:
     if not uninstall_string:
         return {"success": False, "message": "Comando de desinstalação vazio."}
@@ -156,8 +207,15 @@ def launch_uninstaller(uninstall_string: str, app_name: str = "") -> Dict[str, A
             ),
         }
 
+    argv = _parse_uninstall_command(uninstall_string)
+    if not argv:
+        return {
+            "success": False,
+            "message": "O comando de desinstalação contém sintaxe não suportada ou bloqueada por segurança.",
+        }
+
     try:
-        subprocess.Popen(uninstall_string, shell=True)
+        subprocess.Popen(argv, shell=False)
         record_action(
             action_type="uninstall",
             title=f"Desinstalador Iniciado: {app_name}",
@@ -680,22 +738,21 @@ def clean_app_leftovers(
             })
 
     if pending_reg:
-        reg_cmds = [f'reg delete "{item["display"]}" /f' for item in pending_reg]
-        bat_path = None
-        try:
-            with tempfile.NamedTemporaryFile("w", suffix=".bat", delete=False, encoding="utf-8") as tf:
-                tf.write("@echo off\n" + "\n".join(reg_cmds) + "\nexit /b 0\n")
-                bat_path = tf.name
-
-            _run_elevated_and_wait("cmd.exe", f'/c "{bat_path}"', timeout_ms=120000)
-        except Exception:
-            pass
-        finally:
-            if bat_path:
-                try:
-                    os.remove(bat_path)
-                except Exception:
-                    pass
+        # Delete remaining keys via reg.exe directly (no temp .bat file in %TEMP%, no cmd.exe)
+        already_admin = is_admin()
+        for item in pending_reg:
+            try:
+                if already_admin:
+                    subprocess.run(
+                        ["reg.exe", "delete", item["display"], "/f"],
+                        capture_output=True,
+                        timeout=15,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                else:
+                    _run_elevated_and_wait("reg.exe", f'delete "{item["display"]}" /f', timeout_ms=30000)
+            except Exception:
+                pass
 
         for item in pending_reg:
             if not _reg_key_exists(item["root"], item["subkey"]):

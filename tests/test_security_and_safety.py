@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
-from core import cleaner, manager, processes, scanner, uninstaller
+from core import cleaner, manager, processes, repair, scanner, software_updater, uninstaller
 
 
 def test_scanner_protects_system_paths_and_executables():
@@ -104,3 +104,75 @@ def test_manager_facade_exports_and_process_protection():
 
     sys_res = processes.kill_process(4)
     assert sys_res["success"] is False
+
+
+def test_uninstaller_command_parser_blocks_shell_injection_and_interpreters():
+    assert uninstaller._parse_uninstall_command('cmd.exe /c whoami') is None
+    assert uninstaller._parse_uninstall_command('powershell.exe -Command "Get-Process"') is None
+    assert uninstaller._parse_uninstall_command('"C:\\Windows\\System32\\msiexec.exe" /X{1234} & calc.exe') is None
+    assert uninstaller._parse_uninstall_command('"C:\\Windows\\System32\\msiexec.exe" /X{1234} | more') is None
+
+    # Valid msiexec command parses cleanly to argv list without shell
+    parsed = uninstaller._parse_uninstall_command('MsiExec.exe /X{11111111-1111-1111-1111-111111111111}')
+    assert parsed is not None
+    assert Path(parsed[0]).name.lower() == "msiexec.exe"
+    assert parsed[1] == "/X{11111111-1111-1111-1111-111111111111}"
+
+
+def test_create_restore_point_uses_env_var_not_string_interpolation():
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env", {})
+
+        class Dummy:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return Dummy()
+
+    with patch("core.repair.is_admin", return_value=True), \
+         patch("core.repair.subprocess.run", side_effect=fake_run), \
+         patch("core.repair.record_action"):
+        res = repair.create_restore_point("Teste; $(calc) `whoami`\nSafe-1")
+        assert res["success"] is True
+        assert "$env:PULSEPC_RP_DESC" in captured["cmd"][-1]
+        assert "calc" in captured["env"]["PULSEPC_RP_DESC"]  # plain alphanumeric data only
+        assert ";" not in captured["env"]["PULSEPC_RP_DESC"]
+        assert "$" not in captured["env"]["PULSEPC_RP_DESC"]
+        assert "`" not in captured["env"]["PULSEPC_RP_DESC"]
+        assert "\n" not in captured["env"]["PULSEPC_RP_DESC"]
+
+
+def test_scanner_blocks_unc_links_and_enforces_scan_allowlist(tmp_path):
+    assert scanner.is_protected_file(r"\\attacker.local\share\file.txt")[0] is True
+    assert scanner.open_in_explorer(r"\\attacker.local\share")["success"] is False
+
+    target = tmp_path / "unscanned.bin"
+    target.write_bytes(b"data")
+
+    with scanner._scanner_lock:
+        scanner._allowed_scanner_paths.clear()
+
+    with patch("core.scanner.send2trash") as mock_trash:
+        res = scanner.remove_files_safe([str(target)], permanent=False)
+        mock_trash.assert_not_called()
+        assert res["removed_count"] == 0
+        assert any("última varredura" in e for e in res["errors"])
+
+    # Even if allowlisted, a symlink/junction must be blocked
+    scanner._remember_scanned_paths([str(target)])
+    with patch("core.scanner._is_path_reparse_or_link", return_value=True), \
+         patch("core.scanner.send2trash") as mock_trash:
+        res2 = scanner.remove_files_safe([str(target)], permanent=False)
+        mock_trash.assert_not_called()
+        assert res2["removed_count"] == 0
+
+
+def test_software_updater_rejects_unscanned_package_ids():
+    fake_scan = {"available": True, "items": [{"id": "Mozilla.Firefox", "name": "Firefox", "installed_version": "1", "available_version": "2", "source": "winget"}]}
+    with patch("core.software_updater.scan_software_updates", return_value=fake_scan):
+        res = software_updater.start_software_upgrade(["Arbitrary.UnscannedPkg"])
+        assert res["success"] is False

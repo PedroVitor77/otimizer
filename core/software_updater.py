@@ -233,14 +233,6 @@ def start_software_upgrade(package_ids: Optional[List[str]] = None) -> Dict[str,
                     continue
                 if pid in all_items:
                     targets.append(all_items[pid])
-                else:
-                    targets.append({
-                        "id": pid,
-                        "name": pid,
-                        "installed_version": "--",
-                        "available_version": "latest",
-                        "source": "winget",
-                    })
         else:
             targets = scan_data.get("items", [])
 

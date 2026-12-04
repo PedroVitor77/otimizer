@@ -1,10 +1,14 @@
 """Windows system restore point and diagnostic repair tools (SFC, DISM, CHKDSK)."""
 
+import os
+import re
 import subprocess
 from typing import Any, Dict
 
 from core.health import is_admin
 from core.history import record_action
+
+_SAFE_RP_DESC_RE = re.compile(r"[^A-Za-z0-9À-ÿ _\-().]")
 
 
 def create_restore_point(description: str = "PulsePC Otimizador - Ponto de Segurança") -> Dict[str, Any]:
@@ -13,11 +17,13 @@ def create_restore_point(description: str = "PulsePC Otimizador - Ponto de Segur
             "success": False,
             "message": "Criar um Ponto de Restauração exige privilégios de Administrador. Abra o programa pelo atalho 'Iniciar como Administrador'.",
         }
-    safe_desc = description.replace('"', "").replace("'", "")[:60] or "PulsePC Ponto de Restauracao"
+    safe_desc = _SAFE_RP_DESC_RE.sub("", str(description or "")).strip()[:60] or "PulsePC Ponto de Restauracao"
     ps_cmd = (
-        f"Enable-ComputerRestore -Drive 'C:\\' -ErrorAction SilentlyContinue; "
-        f"Checkpoint-Computer -Description '{safe_desc}' -RestorePointType 'MODIFY_SETTINGS'"
+        "Enable-ComputerRestore -Drive 'C:\\' -ErrorAction SilentlyContinue; "
+        "Checkpoint-Computer -Description $env:PULSEPC_RP_DESC -RestorePointType 'MODIFY_SETTINGS'"
     )
+    run_env = dict(os.environ)
+    run_env["PULSEPC_RP_DESC"] = safe_desc
     try:
         res = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
@@ -26,6 +32,7 @@ def create_restore_point(description: str = "PulsePC Otimizador - Ponto de Segur
             encoding="oem",
             errors="replace",
             timeout=45,
+            env=run_env,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if res.returncode == 0:

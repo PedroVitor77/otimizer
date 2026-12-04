@@ -338,6 +338,7 @@
         <div class="sub-nav">
           <button class="sub-nav-btn active" id="btn-sub-gamer-monitor" onclick="switchGamesSubTab('sub-gamer-monitor', this)">🎮 Monitor Gamer & FPS (Ao Vivo)</button>
           <button class="sub-nav-btn" id="btn-sub-fps-estimator" onclick="switchGamesSubTab('sub-fps-estimator', this)">📊 Calculadora & Estimativa de FPS</button>
+          <button class="sub-nav-btn" id="btn-sub-aim-trainer" onclick="switchGamesSubTab('sub-aim-trainer', this)">🎯 Aim Trainer (Treino de Mira)</button>
         </div>
 
         <!-- ================= SUB-TAB 1: LIVE GAMER MONITOR & TELEMETRY ================= -->
@@ -577,6 +578,343 @@
             Estimativa calculada no próprio app a partir de benchmarks médios de cada placa e processador, sem enviar nada para a internet.
             O FPS real pode variar cerca de 15% para mais ou para menos conforme driver, versão do jogo, mapa e programas abertos.
           </p>
+        </div>
+
+        <!-- ================= SUB-TAB 3: AIM TRAINER ================= -->
+        <div id="sub-aim-trainer" style="display:none;">
+          <div class="aim-mode-bar">
+            <div class="aim-mode-pills" id="aim-mode-pills">
+              <button class="aim-mode-btn active" data-mode="grid" onclick="setAimMode('grid', this)">Grid</button>
+              <button class="aim-mode-btn" data-mode="precision" onclick="setAimMode('precision', this)">Precisão</button>
+              <button class="aim-mode-btn" data-mode="flick" onclick="setAimMode('flick', this)">Flick</button>
+              <button class="aim-mode-btn" data-mode="spider" onclick="setAimMode('spider', this)">Spider</button>
+              <button class="aim-mode-btn" data-mode="track" onclick="setAimMode('track', this)">Track</button>
+              <button class="aim-mode-btn" data-mode="survival" onclick="setAimMode('survival', this)">Sobrevivência</button>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <span class="badge badge-green" id="aim-ranked-badge">Ranqueado</span>
+              <span style="font-size:12px; color:var(--ink-2);" id="aim-mode-desc">Vários alvos ao mesmo tempo. Acerte o mais rápido que puder; cada erro anula um acerto.</span>
+            </div>
+          </div>
+
+          <!-- Interactive Arena Shell (supports Fullscreen) -->
+          <div class="aim-arena-shell" id="aim-arena-shell">
+            <div class="aim-hud-bar">
+              <div class="aim-hud-metrics">
+                <div class="aim-hud-item">
+                  <small>Pontuação</small>
+                  <strong id="aim-hud-score" style="color:var(--lime);">0</strong>
+                </div>
+                <div class="aim-hud-item">
+                  <small id="aim-hud-hits-lbl">Acertos</small>
+                  <strong id="aim-hud-hits">0</strong>
+                </div>
+                <div class="aim-hud-item">
+                  <small>Precisão</small>
+                  <strong id="aim-hud-acc" style="color:var(--cyan);">--</strong>
+                </div>
+                <div class="aim-hud-item">
+                  <small>Reação</small>
+                  <strong id="aim-hud-rt">-- ms</strong>
+                </div>
+                <div class="aim-hud-item">
+                  <small>Tempo</small>
+                  <strong id="aim-hud-time">30s</strong>
+                </div>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <button class="btn btn-sm btn-secondary" id="btn-aim-fullscreen" onclick="toggleAimFullscreen()">⛶ Tela cheia</button>
+                <button class="btn btn-sm btn-secondary" onclick="resetAimTrainer()">↻ Redefinir</button>
+              </div>
+            </div>
+
+            <div class="aim-canvas-wrap" id="aim-canvas-wrap">
+              <canvas id="aimTrainerCanvas"></canvas>
+              <div class="aim-banner-hint" id="aim-banner-hint">Clique em qualquer alvo para começar</div>
+
+              <div class="aim-result-overlay" id="aim-result-overlay" hidden>
+                <div class="aim-result-box">
+                  <div style="display:flex; justify-content:center; gap:8px; align-items:center;">
+                    <span class="badge badge-cyan" id="aim-res-mode-badge">Gridshot</span>
+                    <span class="badge badge-green" id="aim-res-rank-badge">Habilidoso</span>
+                    <span class="badge badge-amber" id="aim-res-record-badge" style="display:none;">Novo Recorde!</span>
+                  </div>
+                  <div class="aim-result-score" id="aim-res-score">0</div>
+                  <div style="font-size:12px; color:var(--ink-2);" id="aim-res-sub">Rodada concluída</div>
+
+                  <div class="aim-result-grid">
+                    <div class="aim-result-stat">
+                      <small>Acertos</small>
+                      <strong id="aim-res-hits" style="color:var(--lime);">0</strong>
+                    </div>
+                    <div class="aim-result-stat">
+                      <small>Precisão</small>
+                      <strong id="aim-res-acc" style="color:var(--cyan);">0%</strong>
+                    </div>
+                    <div class="aim-result-stat">
+                      <small>Reação média</small>
+                      <strong id="aim-res-rt">-- ms</strong>
+                    </div>
+                  </div>
+
+                  <!-- Sensitivity Recommendation Box -->
+                  <div class="aim-sens-box" id="aim-res-sens-box" hidden>
+                    <div class="aim-sens-box-head">
+                      <span class="aim-sens-box-title" id="aim-res-sens-title">Diagnóstico de Sensibilidade</span>
+                      <span class="badge badge-cyan" id="aim-res-sens-delta">0%</span>
+                    </div>
+                    <div class="aim-sens-box-desc" id="aim-res-sens-desc"></div>
+                    <div class="aim-sens-rec-row">
+                      <span class="aim-sens-rec-val" id="aim-res-sens-val">--</span>
+                      <button class="btn btn-sm btn-primary" id="btn-apply-sens-overlay" onclick="applyRecommendedSens()">⚡ Aplicar no Conversor</button>
+                    </div>
+                  </div>
+
+                  <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
+                    <button class="btn btn-sm btn-secondary" onclick="peekAimHeatmap()">📍 Ver mapa de cliques</button>
+                    <button class="btn btn-sm btn-primary" onclick="resetAimTrainer()">▶ Jogar novamente</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Settings Panel (2 clean organized rows) -->
+          <div class="aim-settings-panel">
+            <!-- Row 1: Gameplay & Target Options -->
+            <div class="aim-settings-row">
+              <div class="aim-setting-grp">
+                <span>Alvos</span>
+                <div class="seg" id="aim-size-seg">
+                  <button class="seg-btn" data-val="small" onclick="setAimSetting('size','small',this)">Pequeno</button>
+                  <button class="seg-btn active" data-val="medium" onclick="setAimSetting('size','medium',this)">Médio</button>
+                  <button class="seg-btn" data-val="large" onclick="setAimSetting('size','large',this)">Grande</button>
+                </div>
+              </div>
+
+              <div class="aim-setting-grp" id="aim-dur-group">
+                <span>Tempo</span>
+                <div class="seg" id="aim-dur-seg">
+                  <button class="seg-btn" data-val="15" onclick="setAimSetting('duration',15,this)">15s</button>
+                  <button class="seg-btn active" data-val="30" onclick="setAimSetting('duration',30,this)">30s</button>
+                  <button class="seg-btn" data-val="60" onclick="setAimSetting('duration',60,this)">60s</button>
+                </div>
+              </div>
+
+              <div class="aim-setting-grp" id="aim-gridcount-group">
+                <span>Na grade</span>
+                <div class="seg" id="aim-count-seg">
+                  <button class="seg-btn active" data-val="3" onclick="setAimSetting('gridCount',3,this)">3</button>
+                  <button class="seg-btn" data-val="6" onclick="setAimSetting('gridCount',6,this)">6</button>
+                  <button class="seg-btn" data-val="9" onclick="setAimSetting('gridCount',9,this)">9</button>
+                </div>
+              </div>
+
+              <div class="aim-setting-grp" id="aim-move-group">
+                <span>Movimento</span>
+                <div class="seg" id="aim-move-seg">
+                  <button class="seg-btn active" data-val="false" onclick="setAimSetting('moving',false,this)">Parados</button>
+                  <button class="seg-btn" data-val="true" onclick="setAimSetting('moving',true,this)">Em movimento</button>
+                </div>
+              </div>
+
+              <div class="aim-setting-grp" id="aim-speed-group">
+                <span>Velocidade</span>
+                <div class="seg" id="aim-speed-seg">
+                  <button class="seg-btn" data-val="slow" onclick="setAimSetting('speed','slow',this)">Lenta</button>
+                  <button class="seg-btn active" data-val="normal" onclick="setAimSetting('speed','normal',this)">Normal</button>
+                  <button class="seg-btn" data-val="fast" onclick="setAimSetting('speed','fast',this)">Rápida</button>
+                </div>
+              </div>
+
+              <div class="aim-setting-grp">
+                <span>Som</span>
+                <div class="seg" id="aim-sound-seg">
+                  <button class="seg-btn active" data-val="tick" onclick="setAimSetting('soundMode','tick',this)">Tick</button>
+                  <button class="seg-btn" data-val="headshot" onclick="setAimSetting('soundMode','headshot',this)">Headshot</button>
+                  <button class="seg-btn" data-val="off" onclick="setAimSetting('soundMode','off',this)">Off</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Row 2: Visuals (Target Style, Target Color, Custom Crosshair, Arena Theme) -->
+            <div class="aim-settings-row">
+              <div class="aim-setting-grp">
+                <span>Alvo</span>
+                <div class="seg" id="aim-style-seg">
+                  <button class="seg-btn active" data-val="bullseye" onclick="setAimSetting('targetStyle','bullseye',this)">Alvo</button>
+                  <button class="seg-btn" data-val="clean" onclick="setAimSetting('targetStyle','clean',this)">Esfera</button>
+                  <button class="seg-btn" data-val="tactical" onclick="setAimSetting('targetStyle','tactical',this)">Mira</button>
+                  <button class="seg-btn" data-val="silhouette" onclick="setAimSetting('targetStyle','silhouette',this)">Headshot</button>
+                  <button class="seg-btn" data-val="hex" onclick="setAimSetting('targetStyle','hex',this)">Hex</button>
+                  <button class="seg-btn" data-val="dot" onclick="setAimSetting('targetStyle','dot',this)">Ponto</button>
+                </div>
+              </div>
+
+              <div class="aim-setting-grp">
+                <span>Cor</span>
+                <div class="aim-color-swatches" id="aim-color-swatches">
+                  <button class="aim-color-dot active" data-val="#9BE22D" style="background:#9BE22D;" onclick="setAimSetting('color','#9BE22D',this)" title="Acid Lime"></button>
+                  <button class="aim-color-dot" data-val="#38BDF8" style="background:#38BDF8;" onclick="setAimSetting('color','#38BDF8',this)" title="Cyan"></button>
+                  <button class="aim-color-dot" data-val="#f25f5c" style="background:#f25f5c;" onclick="setAimSetting('color','#f25f5c',this)" title="Coral"></button>
+                  <button class="aim-color-dot" data-val="#f5b83d" style="background:#f5b83d;" onclick="setAimSetting('color','#f5b83d',this)" title="Âmbar"></button>
+                  <button class="aim-color-dot" data-val="#A78BFA" style="background:#A78BFA;" onclick="setAimSetting('color','#A78BFA',this)" title="Roxo"></button>
+                </div>
+              </div>
+
+              <div class="aim-setting-grp">
+                <span>Mira</span>
+                <div class="seg" id="aim-crosshair-seg">
+                  <button class="seg-btn" data-val="system" onclick="setAimSetting('crosshair','system',this)">Padrão</button>
+                  <button class="seg-btn active" data-val="cross" onclick="setAimSetting('crosshair','cross',this)">Cruz +</button>
+                  <button class="seg-btn" data-val="dot" onclick="setAimSetting('crosshair','dot',this)">Ponto •</button>
+                  <button class="seg-btn" data-val="circle" onclick="setAimSetting('crosshair','circle',this)">Círculo ◎</button>
+                </div>
+                <div class="seg" id="aim-chsize-seg">
+                  <button class="seg-btn" data-val="small" onclick="setAimSetting('crosshairSize','small',this)">P</button>
+                  <button class="seg-btn active" data-val="medium" onclick="setAimSetting('crosshairSize','medium',this)">M</button>
+                  <button class="seg-btn" data-val="large" onclick="setAimSetting('crosshairSize','large',this)">G</button>
+                </div>
+                <div class="aim-color-swatches" id="aim-chcolor-swatches">
+                  <button class="aim-color-dot active" data-val="#ffffff" style="background:#ffffff;" onclick="setAimSetting('crosshairColor','#ffffff',this)" title="Branco"></button>
+                  <button class="aim-color-dot" data-val="#9BE22D" style="background:#9BE22D;" onclick="setAimSetting('crosshairColor','#9BE22D',this)" title="Verde"></button>
+                  <button class="aim-color-dot" data-val="#38BDF8" style="background:#38BDF8;" onclick="setAimSetting('crosshairColor','#38BDF8',this)" title="Ciano"></button>
+                  <button class="aim-color-dot" data-val="#f25f5c" style="background:#f25f5c;" onclick="setAimSetting('crosshairColor','#f25f5c',this)" title="Vermelho"></button>
+                </div>
+              </div>
+
+              <div class="aim-setting-grp">
+                <span>Fundo</span>
+                <div class="seg" id="aim-bg-seg">
+                  <button class="seg-btn active" data-val="grid" onclick="setAimSetting('arenaBg','grid',this)">Grade</button>
+                  <button class="seg-btn" data-val="pure" onclick="setAimSetting('arenaBg','pure',this)">Puro</button>
+                  <button class="seg-btn" data-val="gray" onclick="setAimSetting('arenaBg','gray',this)">Cinza</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- eDPI Calculator & FPS Sensitivity Converter -->
+          <div class="card" style="margin-bottom:16px;" id="aim-edpi-card">
+            <div class="card-header" style="margin-bottom:12px;">
+              <div>
+                <div class="card-title">📐 Calculadora de eDPI & Conversor de Sensibilidade</div>
+                <div class="card-subtitle">Converta sua mira exata (cm/360°) entre CS2, Valorant, Apex Legends, Fortnite e Rainbow Six Siege</div>
+              </div>
+              <span class="badge badge-cyan" id="edpi-profile-badge">Equilibrada (Pro)</span>
+            </div>
+
+            <div class="edpi-grid">
+              <div>
+                <div class="edpi-inputs">
+                  <div class="edpi-field">
+                    <label for="edpi-source-game">Jogo de origem</label>
+                    <select id="edpi-source-game" class="select-control" onchange="recalcEdpiConverter()">
+                      <option value="cs2">Counter-Strike 2</option>
+                      <option value="valorant" selected>Valorant</option>
+                      <option value="apex">Apex Legends</option>
+                      <option value="fortnite">Fortnite (%)</option>
+                      <option value="r6">Rainbow Six Siege</option>
+                    </select>
+                  </div>
+                  <div class="edpi-field">
+                    <label for="edpi-sens-input">Sensibilidade no jogo</label>
+                    <input id="edpi-sens-input" class="input-control" type="number" step="0.01" min="0.01" max="100" value="0.35" oninput="recalcEdpiConverter()" />
+                  </div>
+                  <div class="edpi-field">
+                    <label for="edpi-dpi-input">DPI atual do mouse</label>
+                    <input id="edpi-dpi-input" class="input-control" type="number" step="50" min="100" max="25600" value="800" oninput="recalcEdpiConverter()" />
+                  </div>
+                  <div class="edpi-field">
+                    <label for="edpi-target-dpi">DPI de destino (opcional)</label>
+                    <input id="edpi-target-dpi" class="input-control" type="number" step="50" min="100" max="25600" placeholder="Igual ao atual" oninput="recalcEdpiConverter()" />
+                  </div>
+                </div>
+
+                <div class="edpi-summary-row">
+                  <div class="edpi-kpi">
+                    <small>eDPI</small>
+                    <strong id="edpi-val-out" style="color:var(--lime);">280</strong>
+                  </div>
+                  <div class="edpi-kpi">
+                    <small>cm / 360°</small>
+                    <strong id="edpi-cm360-out" style="color:var(--cyan);">46.7 cm</strong>
+                  </div>
+                  <div class="edpi-kpi">
+                    <small>pol / 360°</small>
+                    <strong id="edpi-in360-out">18.4"</strong>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div style="font-size:11.5px; color:var(--ink-2); font-weight:700; margin-bottom:8px;">
+                  Sensibilidade equivalente (clique em um jogo para copiar):
+                </div>
+                <div class="edpi-games-list" id="edpi-games-list"></div>
+                <div style="font-size:11px; color:var(--ink-3); margin-top:8px;">
+                  Rainbow Six Siege considera o multiplicador padrão <code>MouseSensitivityMultiplierUnit = 0.02</code> (hipfire).
+                </div>
+              </div>
+            </div>
+
+            <!-- Last Test Sensitivity Suggestion Banner -->
+            <div class="edpi-suggestion-bar" id="edpi-suggestion-bar" hidden>
+              <div style="min-width:0; flex:1;">
+                <div style="font-size:12.5px; font-weight:800; color:var(--lime);" id="edpi-sug-title">Sugestão baseada no último teste</div>
+                <div style="font-size:11.5px; color:var(--ink-2); margin-top:2px;" id="edpi-sug-desc"></div>
+              </div>
+              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <strong style="font-family:var(--font-mono); font-size:13.5px; color:var(--cyan);" id="edpi-sug-val">--</strong>
+                <button class="btn btn-sm btn-primary" id="btn-apply-sens-card" onclick="applyRecommendedSens()">⚡ Aplicar sugestão</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Progression Bento Row: Records, Recent Tests & Achievements -->
+          <div class="grid-3">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Recordes Pessoais & Patente</div>
+                  <div class="card-subtitle" id="aim-pb-mode-title">Gridshot · Melhor pontuação</div>
+                </div>
+                <button class="btn btn-sm btn-secondary" onclick="clearAimModeRecords()">Limpar</button>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <span style="font-size:12px; color:var(--ink-2);">Patente atual</span>
+                <span class="badge badge-cyan" id="aim-pb-rank">Sem Classificação</span>
+              </div>
+              <div class="kv-list" style="margin-top:0;">
+                <div><span>Melhor (15s)</span><strong id="aim-pb-15">--</strong></div>
+                <div><span>Melhor (30s / Ranqueado)</span><strong id="aim-pb-30" style="color:var(--lime);">--</strong></div>
+                <div><span>Melhor (60s)</span><strong id="aim-pb-60">--</strong></div>
+              </div>
+              <div style="font-size:11px; color:var(--ink-3); margin-top:10px; line-height:1.5;" id="aim-rank-thresholds"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Testes Recentes</div>
+                  <div class="card-subtitle">Últimos 20 resultados salvos localmente</div>
+                </div>
+              </div>
+              <div class="aim-recent-list" id="aim-recent-list">
+                <div style="font-size:12px; color:var(--ink-3); text-align:center; padding:18px 0;">Nenhum teste recente ainda.</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Conquistas</div>
+                  <div class="card-subtitle" id="aim-ach-summary">0 / 24 desbloqueadas</div>
+                </div>
+              </div>
+              <div class="aim-ach-grid" id="aim-ach-grid"></div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1264,7 +1602,10 @@
                   <div class="card-title">Botões, Scroll & Detector de Double-Click</div>
                   <div class="card-subtitle">Cliques involuntários abaixo de 80 ms no mesmo botão indicam desgaste no switch</div>
                 </div>
-                <button class="btn btn-sm btn-secondary" onclick="resetMouseTest()">Resetar</button>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <button class="btn btn-sm btn-primary" onclick="switchTab('tab-games'); switchGamesSubTab('sub-aim-trainer', document.getElementById('btn-sub-aim-trainer'))">🎯 Aim Trainer</button>
+                  <button class="btn btn-sm btn-secondary" onclick="resetMouseTest()">Resetar</button>
+                </div>
               </div>
 
               <div class="mouse-test-stage">
@@ -1954,6 +2295,7 @@
   <script defer src="/static/js/dashboard.js"></script>
   <script defer src="/static/js/cleaner.js"></script>
   <script defer src="/static/js/games.js"></script>
+  <script defer src="/static/js/aim_trainer.js"></script>
   <script defer src="/static/js/peripherals.js"></script>
   <script defer src="/static/js/optimizer.js"></script>
   <script defer src="/static/js/manager.js"></script>

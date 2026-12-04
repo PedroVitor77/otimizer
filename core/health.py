@@ -128,6 +128,45 @@ class _PdhGpuSampler:
 _pdh_sampler = _PdhGpuSampler()
 
 
+def _get_registry_gpu_vram_map() -> Dict[str, int]:
+    """Read true 64-bit GPU VRAM sizes (bytes) from the Windows Display Class registry.
+
+    Win32_VideoController.AdapterRAM is a 32-bit uint32 capped at ~4 GB, whereas
+    HardwareInformation.qwMemorySize holds the accurate 64-bit dedicated VRAM size.
+    """
+    result: Dict[str, int] = {}
+    try:
+        import winreg
+        base_path = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_path) as k:
+            num_subkeys = winreg.QueryInfoKey(k)[0]
+            for i in range(num_subkeys):
+                subkey_name = winreg.EnumKey(k, i)
+                if not subkey_name.isdigit():
+                    continue
+                try:
+                    with winreg.OpenKey(k, subkey_name) as sk:
+                        desc, _ = winreg.QueryValueEx(sk, "DriverDesc")
+                        vram_bytes = 0
+                        try:
+                            qw, _ = winreg.QueryValueEx(sk, "HardwareInformation.qwMemorySize")
+                            vram_bytes = int(qw)
+                        except Exception:
+                            try:
+                                mem, _ = winreg.QueryValueEx(sk, "HardwareInformation.MemorySize")
+                                vram_bytes = int.from_bytes(mem, "little") if isinstance(mem, bytes) else int(mem)
+                            except Exception:
+                                pass
+                        if desc and vram_bytes > 0:
+                            key = str(desc).strip().lower()
+                            result[key] = max(result.get(key, 0), vram_bytes)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return result
+
+
 def _get_gpu_static_info() -> Dict[str, Any]:
     global _gpu_static_info
     if _gpu_static_info is not None:
@@ -656,9 +695,19 @@ $pdisks = @(Get-PhysicalDisk | Select-Object FriendlyName, MediaType, BusType, H
                 specs["os"] = raw["os"]
             if raw.get("gpus"):
                 gpus = raw["gpus"] if isinstance(raw["gpus"], list) else [raw["gpus"]]
+                reg_vram = _get_registry_gpu_vram_map()
                 for g in gpus:
-                    ram_b = g.get("AdapterRAM") or 0
-                    g["AdapterRAM_GB"] = round(int(ram_b) / (1024**3), 1) if ram_b else None
+                    ram_b = int(g.get("AdapterRAM") or 0)
+                    gname = str(g.get("Name") or "").strip().lower()
+                    reg_b = reg_vram.get(gname, 0)
+                    if not reg_b and gname:
+                        for rdesc, rbytes in reg_vram.items():
+                            if gname in rdesc or rdesc in gname:
+                                reg_b = max(reg_b, rbytes)
+                    if reg_b > ram_b:
+                        ram_b = reg_b
+                        g["AdapterRAM"] = ram_b
+                    g["AdapterRAM_GB"] = round(ram_b / (1024**3), 1) if ram_b else None
                 specs["gpus"] = gpus
             if raw.get("rams"):
                 rams = raw["rams"] if isinstance(raw["rams"], list) else [raw["rams"]]
