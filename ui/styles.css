@@ -2190,6 +2190,136 @@ body {
   .edpi-grid { grid-template-columns: 1fr; }
 }
 
+.drive-pills-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  align-items: center;
+}
+.drive-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 13px;
+  border-radius: 12px;
+  background: rgba(16, 20, 24, 0.92);
+  border: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.drive-pill-btn:hover {
+  border-color: rgba(56, 189, 248, 0.5);
+  color: var(--ink);
+}
+.drive-pill-btn.active {
+  background: linear-gradient(90deg, rgba(155, 226, 45, 0.18), rgba(56, 189, 248, 0.08));
+  border-color: rgba(155, 226, 45, 0.48);
+  color: var(--lime);
+}
+.drive-pill-sub {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+.drive-pill-btn.active .drive-pill-sub {
+  color: var(--ink-2);
+}
+
+.lf-safety-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.015);
+}
+.lf-safety-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.safety-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: rgba(16, 20, 24, 0.9);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.safety-filter-pill:hover { color: var(--ink); border-color: rgba(255, 255, 255, 0.28); }
+.safety-filter-pill.active { background: rgba(255, 255, 255, 0.09); color: var(--ink); border-color: rgba(255, 255, 255, 0.35); }
+.safety-filter-pill.pill-safe.active { background: rgba(155, 226, 45, 0.16); color: var(--lime); border-color: rgba(155, 226, 45, 0.45); }
+.safety-filter-pill.pill-review.active { background: rgba(56, 189, 248, 0.16); color: var(--cyan); border-color: rgba(56, 189, 248, 0.45); }
+.safety-filter-pill.pill-avoid.active { background: rgba(255, 97, 89, 0.16); color: var(--bad); border-color: rgba(255, 97, 89, 0.48); }
+.safety-filter-pill.pill-system.active { background: rgba(245, 158, 11, 0.16); color: var(--warn); border-color: rgba(245, 158, 11, 0.48); }
+.safety-filter-meta {
+  font-size: 10.5px;
+  font-weight: 600;
+  opacity: 0.8;
+}
+.lf-safety-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.safety-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.safety-badge.safe {
+  background: rgba(155, 226, 45, 0.16);
+  color: var(--lime);
+  border: 1px solid rgba(155, 226, 45, 0.36);
+}
+.safety-badge.review {
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--cyan);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+}
+.safety-badge.avoid {
+  background: rgba(255, 97, 89, 0.15);
+  color: var(--bad);
+  border: 1px solid rgba(255, 97, 89, 0.38);
+}
+.safety-badge.system {
+  background: rgba(245, 158, 11, 0.15);
+  color: var(--warn);
+  border: 1px solid rgba(245, 158, 11, 0.36);
+}
+.lf-safety-hint {
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.3;
+  max-width: 380px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ================= Responsivo ================= */
 @media (max-width: 1280px) {
   .grid-4, .gamer-bento-4 { grid-template-columns: repeat(2, 1fr); }

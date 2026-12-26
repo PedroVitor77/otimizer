@@ -6,7 +6,6 @@ import shutil
 import threading
 import time
 from pathlib import Path
-import send2trash
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 _node_modules_lock = threading.Lock()
@@ -15,6 +14,7 @@ _allowed_node_modules: Optional[Set[str]] = None
 from core.health import format_bytes, is_admin, is_link_or_junction
 from core.history import record_action
 from core.jobs import NullReporter, ProgressReporter
+from core.trash import move_to_trash, path_size
 
 
 class SHQUERYRBINFO(ctypes.Structure):
@@ -223,10 +223,11 @@ def get_junk_categories() -> List[Dict[str, Any]]:
         {
             "id": "recycle_bin",
             "name": "Lixeira do Windows",
-            "description": "Arquivos enviados anteriormente para a Lixeira em todos os discos.",
-            "safe": True,
+            "description": "Tudo o que você e o PulsePC mandaram para a Lixeira, em todos os discos. Esvaziar é permanente.",
+            "safe": False,
             "requires_admin": False,
-            "default_checked": True,
+            # Never pre-selected: it is what lets the user undo the other clean-ups
+            "default_checked": False,
             "paths": [],
             "patterns": [],
         },
@@ -515,11 +516,44 @@ def clean_junk(selected_ids: List[str], record_in_history: bool = True) -> Dict[
     }
 
 
+def _last_project_activity(project: Path, nm_path: Path, stop_at: Path, cutoff: float) -> float:
+    """Most recent sign of work on a project: any source file, or git activity in it or above it.
+    Stops as soon as something newer than `cutoff` shows up."""
+    newest = 0.0
+
+    def _seen(path: str) -> bool:
+        nonlocal newest
+        try:
+            newest = max(newest, os.stat(path).st_mtime)
+        except OSError:
+            pass
+        return newest >= cutoff
+
+    if _seen(str(nm_path)):
+        return newest
+    folder = project
+    while True:
+        git = folder / ".git"
+        if git.exists():
+            if any(_seen(str(git / n)) for n in ("index", "HEAD", "logs/HEAD", "FETCH_HEAD")):
+                return newest
+            break
+        if folder == stop_at or folder.parent == folder:
+            break
+        folder = folder.parent
+    for root, dirs, files in os.walk(str(project)):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git")]
+        for name in files:
+            if _seen(os.path.join(root, name)):
+                return newest
+    return newest
+
+
 def scan_inactive_node_modules(
     search_roots: Optional[List[str]] = None,
     days_inactive: int = 30,
 ) -> Dict[str, Any]:
-    """Scan developer project folders for node_modules that have not been modified in > X days."""
+    """Find node_modules of projects nobody worked on in > X days and that npm install can restore."""
     user_home = Path.home()
     if not search_roots:
         roots = [
@@ -548,13 +582,13 @@ def scan_inactive_node_modules(
                 nm_path = Path(root) / "node_modules"
                 dirs.remove("node_modules")  # Do not recurse into node_modules
                 try:
-                    mtime = nm_path.stat().st_mtime
-                    pkg_json = Path(root) / "package.json"
-                    if pkg_json.exists():
-                        mtime = max(mtime, pkg_json.stat().st_mtime)
+                    # Without a package.json there is nothing to reinstall it from
+                    if _is_path_link_or_junction(nm_path) or not (Path(root) / "package.json").exists():
+                        continue
+                    mtime = _last_project_activity(Path(root), nm_path, r, cutoff_time)
 
                     if mtime < cutoff_time:
-                        sz = sum(f.stat().st_size for f in nm_path.rglob("*") if f.is_file())
+                        sz = path_size(str(nm_path))
                         total_bytes += sz
                         days_old = round((time.time() - mtime) / 86400, 1)
                         found_projects.append({
@@ -614,9 +648,7 @@ def clean_inactive_node_modules(paths: List[str]) -> Dict[str, Any]:
         if not p.exists() or p.name.lower() != "node_modules" or _is_path_link_or_junction(p):
             continue
         try:
-            sz = sum(f.stat().st_size for f in p.rglob("*") if f.is_file() and not f.is_symlink())
-            send2trash.send2trash(str(p))
-            cleaned_bytes += sz
+            cleaned_bytes += move_to_trash(str(p))
             removed_count += 1
         except Exception as e:
             errors.append(f"{p.parent.name}: {str(e)}")
@@ -625,13 +657,12 @@ def clean_inactive_node_modules(paths: List[str]) -> Dict[str, Any]:
         record_action(
             action_type="cleaner",
             title="Limpeza de node_modules Inativos",
-            details=f"Removidas {removed_count} pastas node_modules inativas ({format_bytes(cleaned_bytes)} recuperados)",
-            bytes_cleaned=cleaned_bytes,
+            details=f"Removidas {removed_count} pastas node_modules inativas ({format_bytes(cleaned_bytes)} movidos para a Lixeira)",
             files_removed=removed_count,
         )
 
     return {
-        "success": True,
+        "success": removed_count > 0 or not errors,
         "removed_count": removed_count,
         "cleaned_bytes": cleaned_bytes,
         "cleaned_formatted": format_bytes(cleaned_bytes),

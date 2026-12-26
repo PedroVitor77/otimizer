@@ -3,5 +3,5 @@ fastapi==0.162.0
 uvicorn==0.54.0
 pywebview==6.2.1
 pythonnet==3.2.1
-send2trash==2.1.0
+pywin32==312
 pydantic==2.13.4

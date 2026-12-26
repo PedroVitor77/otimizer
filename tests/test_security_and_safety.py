@@ -39,7 +39,7 @@ def test_clean_app_leftovers_enforces_scan_allowlist(tmp_path):
     rogue_file.write_text("important", encoding="utf-8")
 
     # Never scanned -> clean_app_leftovers must refuse to touch it
-    with patch("core.uninstaller.send2trash.send2trash") as mock_trash:
+    with patch("core.uninstaller.move_to_trash") as mock_trash:
         res = uninstaller.clean_app_leftovers(
             folders=[str(rogue_dir)],
             files=[str(rogue_file)],
@@ -79,7 +79,7 @@ def test_node_modules_cleaner_requires_scan_and_rejects_links(tmp_path):
     with cleaner._node_modules_lock:
         cleaner._allowed_node_modules = None
 
-    with patch("core.cleaner.send2trash.send2trash") as mock_trash:
+    with patch("core.cleaner.move_to_trash") as mock_trash:
         res = cleaner.clean_inactive_node_modules([str(nm_dir)])
         mock_trash.assert_not_called()
         assert res["removed_count"] == 0
@@ -89,7 +89,7 @@ def test_node_modules_cleaner_requires_scan_and_rejects_links(tmp_path):
     with cleaner._node_modules_lock:
         cleaner._allowed_node_modules = {os.path.normcase(os.path.abspath(str(nm_dir)))}
     with patch("core.cleaner._is_path_link_or_junction", return_value=True), \
-         patch("core.cleaner.send2trash.send2trash") as mock_trash:
+         patch("core.cleaner.move_to_trash") as mock_trash:
         res2 = cleaner.clean_inactive_node_modules([str(nm_dir)])
         mock_trash.assert_not_called()
         assert res2["removed_count"] == 0
@@ -156,7 +156,7 @@ def test_scanner_blocks_unc_links_and_enforces_scan_allowlist(tmp_path):
     with scanner._scanner_lock:
         scanner._allowed_scanner_paths.clear()
 
-    with patch("core.scanner.send2trash") as mock_trash:
+    with patch("core.scanner.move_to_trash") as mock_trash:
         res = scanner.remove_files_safe([str(target)], permanent=False)
         mock_trash.assert_not_called()
         assert res["removed_count"] == 0
@@ -165,7 +165,7 @@ def test_scanner_blocks_unc_links_and_enforces_scan_allowlist(tmp_path):
     # Even if allowlisted, a symlink/junction must be blocked
     scanner._remember_scanned_paths([str(target)])
     with patch("core.scanner._is_path_reparse_or_link", return_value=True), \
-         patch("core.scanner.send2trash") as mock_trash:
+         patch("core.scanner.move_to_trash") as mock_trash:
         res2 = scanner.remove_files_safe([str(target)], permanent=False)
         mock_trash.assert_not_called()
         assert res2["removed_count"] == 0
@@ -176,3 +176,37 @@ def test_software_updater_rejects_unscanned_package_ids():
     with patch("core.software_updater.scan_software_updates", return_value=fake_scan):
         res = software_updater.start_software_upgrade(["Arbitrary.UnscannedPkg"])
         assert res["success"] is False
+
+
+def test_scanner_safety_advisor_and_classification():
+    # Game engine packages must be marked as avoid (do not delete)
+    val_pak = scanner.evaluate_file_safety(r"F:\Riot Games\VALORANT\live\ShooterGame\Content\Paks\pakchunk10-WindowsClient.ucas")
+    assert val_pak["level"] == "avoid"
+
+    elden_bdt = scanner.evaluate_file_safety(r"F:\ELDEN RING NIGHTREIGN\ELDEN RING NIGHTREIGN\data2.bdt")
+    assert elden_bdt["level"] == "avoid"
+    assert scanner.classify_file(r"F:\ELDEN RING NIGHTREIGN\data2.bdt") == "Jogos, IA & Dados"
+
+    # Virtual disks & compressed virtual disks must be marked as avoid and VM category
+    claude_vhdx = scanner.evaluate_file_safety(r"C:\Users\pedro\AppData\Local\Claude-Data\claude\rootfs.vhdx.zst")
+    assert claude_vhdx["level"] == "avoid"
+    assert scanner.classify_file(r"C:\Users\pedro\AppData\Local\Claude-Data\claude\rootfs.vhdx.zst") == "Discos Virtuais / VMs"
+
+    # GPU shader cache & standalone installer in Downloads -> safe
+    shader = scanner.evaluate_file_safety(r"C:\Users\pedro\AppData\Local\AMD\DxCache\shader_123.bin")
+    assert shader["level"] == "safe"
+
+    dl_installer = scanner.evaluate_file_safety(r"C:\Users\pedro\Downloads\DiscordSetup.exe")
+    assert dl_installer["level"] == "safe"
+
+    # ROM / archive in Downloads -> review (not blindly safe)
+    rom = scanner.evaluate_file_safety(r"F:\zelda\The Legend of Zelda [0400486024dec000].nup")
+    assert rom["level"] == "review"
+    assert scanner.classify_file(r"F:\zelda\The Legend of Zelda.nup") == "Jogos, IA & Dados"
+
+    zip_dl = scanner.evaluate_file_safety(r"C:\Users\pedro\Downloads\Pure 3.21 Highres.zip")
+    assert zip_dl["level"] == "review"
+
+    # Protected system file -> system
+    pagefile = scanner.evaluate_file_safety(r"F:\pagefile.sys", protected=True, protection_reason="Memória virtual")
+    assert pagefile["level"] == "system"

@@ -13,10 +13,11 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 import winreg
 
-import send2trash
+import psutil
 
-from core.health import format_bytes, is_admin
-from core.history import record_action
+from core.health import format_bytes, is_admin, is_link_or_junction
+from core.history import get_data_dir, record_action
+from core.trash import move_to_trash, path_size
 
 _UNSAFE_UNINSTALL_CHARS = set("&|;<>^\r\n`")
 _BLOCKED_UNINSTALL_BINS = {
@@ -57,19 +58,40 @@ def _extract_uninstaller_exe(uninstall_str: str) -> Optional[str]:
     return None
 
 
+def _has_executable(folder: str, depth: int = 3) -> bool:
+    """True when the folder still has a program in it, looking a few levels down."""
+    try:
+        with os.scandir(folder) as it:
+            entries = list(it)
+    except OSError:
+        return False
+    if any(e.name.lower().endswith(".exe") for e in entries):
+        return True
+    return depth > 0 and any(
+        e.is_dir(follow_symlinks=False) and _has_executable(e.path, depth - 1) for e in entries
+    )
+
+
 def _is_ghost_program(uninstall_str: str, install_location: str = "") -> bool:
+    """True when only the registry entry is left. A missing uninstaller alone is not enough: Steam
+    without its uninstall.exe still works and still holds the user's games."""
     exe_path = _extract_uninstaller_exe(uninstall_str)
-    if exe_path:
-        exe_name = Path(exe_path).name.lower()
-        if exe_name not in ("msiexec.exe", "rundll32.exe", "cmd.exe", "powershell.exe"):
-            if not Path(exe_path).exists():
-                return True
+    if exe_path and Path(exe_path).name.lower() in ("msiexec.exe", "rundll32.exe", "cmd.exe", "powershell.exe"):
+        exe_path = None
     loc = os.path.expandvars((install_location or "").strip().strip('"'))
-    if loc and (":" in loc or loc.startswith("\\\\")):
-        if not Path(loc).exists():
-            if not exe_path or not Path(exe_path).exists():
-                return True
-    return False
+    known = [p for p in (exe_path, loc) if p and (":" in p or p.startswith("\\\\"))]
+    if not known:
+        return False
+    for p in known:
+        # A program on a drive that is unplugged right now is not gone.
+        drive = os.path.splitdrive(p)[0]
+        if drive and not os.path.exists(drive + "\\"):
+            return False
+    if exe_path and os.path.exists(exe_path):
+        return False
+    if loc in known and os.path.isdir(loc) and os.listdir(loc):
+        return False
+    return not (exe_path and _has_executable(os.path.dirname(exe_path)))
 
 
 def get_installed_programs() -> List[Dict[str, Any]]:
@@ -207,6 +229,16 @@ def launch_uninstaller(uninstall_string: str, app_name: str = "") -> Dict[str, A
             ),
         }
 
+    exe = _extract_uninstaller_exe(uninstall_string)
+    if exe and not os.path.exists(exe):
+        return {
+            "success": False,
+            "message": (
+                f"O desinstalador de '{app_name or matched['name']}' sumiu do disco, mas o programa ainda está lá. "
+                "Instale-o de novo por cima e depois desinstale."
+            ),
+        }
+
     argv = _parse_uninstall_command(uninstall_string)
     if not argv:
         return {
@@ -258,26 +290,126 @@ PROTECTED_NAMES_LEFTOVERS = {
 }
 
 
-def _extract_leftover_keywords(app_name: str, publisher: Optional[str] = None) -> List[str]:
-    clean = re.sub(r"[\(\)\[\]\{\}\-_,\.:\;/\\]", " ", (app_name or "").lower())
-    clean = re.sub(r"\bv?\d+(\.\d+)*\b", " ", clean)
-    words = [
-        w for w in clean.split()
-        if len(w) >= 3 and w not in STOPWORDS_LEFTOVERS and w not in GENERIC_WORDS_LEFTOVERS
-    ]
-    if publisher:
-        clean_pub = re.sub(r"[\(\)\[\]\{\}\-_,\.:\;/\\]", " ", publisher.lower())
-        pub_words = [
-            w for w in clean_pub.split()
-            if len(w) >= 4 and w not in STOPWORDS_LEFTOVERS and w not in GENERIC_WORDS_LEFTOVERS
-        ]
-        words.extend(pub_words)
+# Words that say nothing about which program it is. Unlike STOPWORDS/GENERIC, the remaining words of
+# the name are all required to match ("Visual Studio Code" must not match a "Visual Studio 2022" folder).
+_NOISE_WORDS_LEFTOVERS = {
+    "x64", "x86", "win64", "win32", "64", "32", "bit", "bits", "user", "machine", "inc", "ltd", "llc",
+    "corp", "gmbh", "corporation", "edition", "version", "app", "the", "for", "and", "de", "do", "da",
+}
 
-    unique_words: List[str] = []
-    for w in words:
-        if w not in unique_words and w not in PROTECTED_NAMES_LEFTOVERS:
-            unique_words.append(w)
-    return unique_words or ([app_name.lower()[:15]] if len(app_name) >= 3 else [])
+
+def _name_words(name: str) -> List[str]:
+    """Words of a program or folder name: "obsidian-updater" and "ObsidianUpdater" give the same."""
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name or "")
+    return re.findall(r"[^\W_]+", spaced.lower())
+
+
+def _extract_leftover_keywords(app_name: str) -> List[str]:
+    """Words that identify the program, or [] when its name is too generic to search by.
+
+    The publisher is not used: "Riot Games" or "Advanced Micro Devices" would match the folders of
+    every other program of the same company (and "micro" even matched "Microsoft VS Code")."""
+    clean = re.sub(r"\([^)]*\)|\bv?\d+(\.\d+)+\b", " ", app_name or "")
+    words = [w for w in dict.fromkeys(_name_words(clean)) if w not in _NOISE_WORDS_LEFTOVERS and not w.isdigit()]
+    generic = STOPWORDS_LEFTOVERS | GENERIC_WORDS_LEFTOVERS | PROTECTED_NAMES_LEFTOVERS
+    if not any(len(w) >= 4 and w not in generic for w in words):
+        return []
+    return words
+
+
+def _name_mentions(name: str, words: List[str]) -> bool:
+    """True when every identifying word is a whole word of `name`, or both names are the same.
+    Loose on purpose: used to leave out whatever may belong to an installed program."""
+    found = _name_words(name)
+    return bool(words) and (set(words) <= set(found) or "".join(found) == "".join(words))
+
+
+def _name_matches(name: str, words: List[str]) -> bool:
+    """Strict: `name` is the program's name, alone or followed by something ("obsidian-updater").
+    "OpenSteamTool" is not a leftover of Steam."""
+    found = _name_words(name)
+    return bool(words) and (found[: len(words)] == words or "".join(found) == "".join(words))
+
+
+def _iter_uninstall_entries():
+    """Every program registered in Windows, including the ones hidden from the user's list."""
+    for root, subkey, prefix in UNINSTALL_REGISTRY_ROOTS:
+        try:
+            with winreg.OpenKey(root, subkey, 0, winreg.KEY_READ) as k:
+                names = [winreg.EnumKey(k, i) for i in range(winreg.QueryInfoKey(k)[0])]
+        except OSError:
+            continue
+        for sname in names:
+            values = {}
+            try:
+                with winreg.OpenKey(root, f"{subkey}\\{sname}", 0, winreg.KEY_READ) as sk:
+                    for field in ("DisplayName", "UninstallString", "InstallLocation", "DisplayIcon"):
+                        try:
+                            values[field] = str(winreg.QueryValueEx(sk, field)[0]).strip()
+                        except OSError:
+                            values[field] = ""
+            except OSError:
+                continue
+            if not values["DisplayName"]:
+                continue
+            yield {
+                "name": values["DisplayName"],
+                "uninstall_string": values["UninstallString"],
+                "install_location": os.path.expandvars(values["InstallLocation"].strip('"')),
+                "icon": os.path.expandvars(values["DisplayIcon"].strip('"').rsplit(",", 1)[0].strip('"')),
+                "is_ghost": _is_ghost_program(values["UninstallString"], values["InstallLocation"])
+                if values["UninstallString"] else False,
+                "root_name": prefix.split("\\")[0],
+                "subkey": f"{subkey}\\{sname}",
+                "display": f"{prefix}\\{sname}",
+            }
+
+
+def is_still_installed(app_name: str) -> bool:
+    target = (app_name or "").strip().lower()
+    return any(e["name"].lower() == target and not e["is_ghost"] for e in _iter_uninstall_entries())
+
+
+def _paths_in_use(entries: List[Dict[str, Any]]) -> List[str]:
+    """Folders that belong to installed programs, plus the folders of everything running now."""
+    used = []
+    for e in entries:
+        exe = _extract_uninstaller_exe(e["uninstall_string"])
+        for p in (e["install_location"], os.path.dirname(exe or ""), os.path.dirname(e["icon"])):
+            if p and os.path.splitdrive(p)[0]:
+                used.append(_norm_path(p))
+    for proc in psutil.process_iter(["exe"]):
+        exe = proc.info.get("exe")
+        if exe:
+            used.append(_norm_path(os.path.dirname(exe)))
+    return used
+
+
+def _holds_used_path(folder: str, used: List[str]) -> bool:
+    folder = _norm_path(folder)
+    return any(u == folder or u.startswith(folder + os.sep) for u in used)
+
+
+def _shortcut_is_broken(lnk: Path) -> bool:
+    """True only when the shortcut points to a file that no longer exists."""
+    try:
+        import pythoncom
+        from win32com.shell import shell
+
+        pythoncom.CoInitialize()
+        try:
+            link = pythoncom.CoCreateInstance(
+                shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink
+            )
+            link.QueryInterface(pythoncom.IID_IPersistFile).Load(str(lnk))
+            target = link.GetPath(shell.SLGP_RAWPATH)[0]
+        finally:
+            pythoncom.CoUninitialize()
+    except Exception:
+        return False
+    target = os.path.expandvars(target or "")
+    drive = os.path.splitdrive(target)[0]
+    return bool(target and drive and os.path.exists(drive + "\\") and not os.path.exists(target))
 
 
 # What the last scan of each app found. clean_app_leftovers only touches items listed here, so a
@@ -343,200 +475,167 @@ def _is_safe_leftover_target(path: Path) -> bool:
     return True
 
 
+def _empty_leftovers(app_name: str, still_installed: bool = False) -> Dict[str, Any]:
+    return {
+        "app_name": app_name,
+        "still_installed": still_installed,
+        "keywords": [],
+        "folders": [],
+        "files": [],
+        "registry_keys": [],
+        "total_bytes": 0,
+        "total_formatted": "0 B",
+        "total_items": 0,
+    }
+
+
 def scan_app_leftovers(app_name: str, publisher: Optional[str] = None) -> Dict[str, Any]:
-    """Scan filesystem and Windows Registry for leftover folders, files and keys for a given application."""
-    keywords = _extract_leftover_keywords(app_name, publisher)
-    if not keywords:
-        return {
-            "app_name": app_name,
-            "keywords": [],
-            "folders": [],
-            "files": [],
-            "registry_keys": [],
-            "total_bytes": 0,
-            "total_formatted": "0 B",
-            "total_items": 0,
-        }
+    """Find what a program that was already removed left behind.
 
+    A program that is still installed has no leftovers, only files in use, so nothing is listed for
+    it. Anything that belongs to another installed or running program is left out as well.
+    `publisher` is accepted for older callers and ignored (see _extract_leftover_keywords)."""
+    entries = list(_iter_uninstall_entries())
+    target = (app_name or "").strip().lower()
+    if any(e["name"].lower() == target and not e["is_ghost"] for e in entries):
+        _remember_leftover_scan(app_name, [], [], [])
+        return _empty_leftovers(app_name, still_installed=True)
+
+    keywords = _extract_leftover_keywords(app_name)
+    installed = [e for e in entries if not e["is_ghost"]]
+    installed_words = [w for w in (_extract_leftover_keywords(e["name"]) for e in installed) if w]
+    used_paths = _paths_in_use(installed) if keywords else []
+
+    def _is_leftover_name(name: str) -> bool:
+        return _name_matches(name, keywords) and not any(_name_mentions(name, w) for w in installed_words)
+
+    local_app = Path(os.environ.get("LOCALAPPDATA", ""))
+    roaming_app = Path(os.environ.get("APPDATA", ""))
+    prog_data = Path(os.environ.get("ProgramData", r"C:\ProgramData"))
     search_dirs = [
-        Path(os.environ.get("APPDATA", "")),
-        Path(os.environ.get("LOCALAPPDATA", "")),
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs",
-        Path(os.environ.get("ProgramData", r"C:\ProgramData")),
-        Path(r"C:\Program Files"),
-        Path(r"C:\Program Files (x86)"),
+        roaming_app,
+        local_app,
+        local_app / "Programs",
+        prog_data,
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
     ]
-
+    start_menu = Path("Microsoft") / "Windows" / "Start Menu" / "Programs"
     shortcut_dirs = [
         Path.home() / "Desktop",
         Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Desktop",
-        Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-        Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        roaming_app / start_menu,
+        prog_data / start_menu,
     ]
 
     found_folders: List[Dict[str, Any]] = []
     found_files: List[Dict[str, Any]] = []
-    seen_paths = set()
-    total_bytes = 0
-
-    def _matches_keywords(text: str) -> bool:
-        t_low = text.lower()
-        for kw in keywords:
-            if re.search(r"\b" + re.escape(kw) + r"\b", t_low):
-                return True
-            if len(kw) >= 5 and kw in t_low:
-                return True
-        return False
-
-    # 1. Search directories for dedicated app folders
-    for base in search_dirs:
-        if not base.exists():
-            continue
-        try:
-            with os.scandir(str(base)) as it:
-                for entry in it:
-                    if not _matches_keywords(entry.name):
-                        continue
-                    p = Path(entry.path)
-                    if not _is_safe_leftover_target(p):
-                        continue
-                    if str(p) in seen_paths:
-                        continue
-                    seen_paths.add(str(p))
-
-                    if entry.is_dir(follow_symlinks=False):
-                        try:
-                            sz = sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
-                        except Exception:
-                            sz = 0
-                        total_bytes += sz
-                        found_folders.append({
-                            "path": str(p),
-                            "name": entry.name,
-                            "size_bytes": sz,
-                            "size_formatted": format_bytes(sz),
-                        })
-                    elif entry.is_file(follow_symlinks=False):
-                        try:
-                            sz = entry.stat().st_size
-                        except Exception:
-                            sz = 0
-                        total_bytes += sz
-                        found_files.append({
-                            "path": str(p),
-                            "name": entry.name,
-                            "size_bytes": sz,
-                            "size_formatted": format_bytes(sz),
-                        })
-        except Exception:
-            continue
-
-    # 2. Search shortcut links (.lnk)
-    for s_dir in shortcut_dirs:
-        if not s_dir.exists():
-            continue
-        try:
-            for item in s_dir.rglob("*.lnk"):
-                if _matches_keywords(item.stem) and str(item) not in seen_paths:
-                    seen_paths.add(str(item))
-                    sz = item.stat().st_size if item.exists() else 0
-                    total_bytes += sz
-                    found_files.append({
-                        "path": str(item),
-                        "name": item.name,
-                        "size_bytes": sz,
-                        "size_formatted": format_bytes(sz),
-                    })
-        except Exception:
-            continue
-
-    # 3. Search Windows Registry (Software + Orphan/Matching Uninstall Keys)
-    registry_roots = [
-        (winreg.HKEY_CURRENT_USER, r"Software", "HKCU\\Software"),
-        (winreg.HKEY_LOCAL_MACHINE, r"Software", "HKLM\\Software"),
-        (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node", "HKLM\\Software\\WOW6432Node"),
-    ]
     found_keys: List[Dict[str, Any]] = []
-    seen_reg = set()
+    seen_paths = set()
 
-    for root, subkey, prefix in registry_roots:
+    def _add(target_list: List[Dict[str, Any]], path: Path) -> None:
+        if _norm_path(str(path)) in seen_paths:
+            return
+        seen_paths.add(_norm_path(str(path)))
         try:
-            with winreg.OpenKey(root, subkey, 0, winreg.KEY_READ) as k:
-                subkeys_cnt, _, _ = winreg.QueryInfoKey(k)
-                for i in range(subkeys_cnt):
-                    sname = winreg.EnumKey(k, i)
-                    s_lower = sname.lower()
-                    if s_lower in PROTECTED_NAMES_LEFTOVERS or s_lower in ("classes", "policies", "clients", "registeredapplications"):
-                        continue
-                    if _matches_keywords(sname):
-                        disp = f"{prefix}\\{sname}"
-                        if disp not in seen_reg:
-                            seen_reg.add(disp)
-                            found_keys.append({
-                                "display": disp,
-                                "root_name": prefix.split("\\")[0],
-                                "subkey": f"{subkey}\\{sname}",
-                            })
-        except Exception:
-            continue
+            size = path_size(str(path))
+        except OSError:
+            size = 0
+        target_list.append(
+            {"path": str(path), "name": path.name, "size_bytes": size, "size_formatted": format_bytes(size)}
+        )
 
-    # 4. Also check Windows Uninstall registry keys for orphan/ghost entries or exact app match
-    target_app_low = (app_name or "").strip().lower()
-    for root, subkey, prefix in UNINSTALL_REGISTRY_ROOTS:
-        try:
-            with winreg.OpenKey(root, subkey, 0, winreg.KEY_READ) as k:
-                subkeys_cnt, _, _ = winreg.QueryInfoKey(k)
-                for i in range(subkeys_cnt):
-                    try:
-                        sname = winreg.EnumKey(k, i)
-                        with winreg.OpenKey(k, sname, 0, winreg.KEY_READ) as sk:
-                            try:
-                                disp_name = str(winreg.QueryValueEx(sk, "DisplayName")[0]).strip()
-                            except Exception:
-                                disp_name = ""
-                            try:
-                                u_str = str(winreg.QueryValueEx(sk, "UninstallString")[0]).strip()
-                            except Exception:
-                                u_str = ""
-                            try:
-                                i_loc = str(winreg.QueryValueEx(sk, "InstallLocation")[0]).strip()
-                            except Exception:
-                                i_loc = ""
+    if keywords:
+        # 1. Folders and files directly inside the usual program locations
+        for base in search_dirs:
+            try:
+                candidates = list(os.scandir(str(base)))
+            except OSError:
+                continue
+            for entry in candidates:
+                if not _is_leftover_name(os.path.splitext(entry.name)[0] if entry.is_file() else entry.name):
+                    continue
+                p = Path(entry.path)
+                if is_link_or_junction(entry) or not _is_safe_leftover_target(p):
+                    continue
+                if entry.is_dir():
+                    if not _holds_used_path(entry.path, used_paths):
+                        _add(found_folders, p)
+                else:
+                    _add(found_files, p)
 
-                            is_exact = bool(target_app_low and disp_name.lower() == target_app_low)
-                            is_kw_match = _matches_keywords(disp_name or sname)
-                            is_ghost = _is_ghost_program(u_str, i_loc) if u_str else False
+        # 2. Shortcuts whose program is gone
+        for s_dir in shortcut_dirs:
+            try:
+                for lnk in s_dir.rglob("*.lnk"):
+                    if _is_leftover_name(lnk.stem) and _shortcut_is_broken(lnk):
+                        _add(found_files, lnk)
+            except OSError:
+                continue
 
-                            if (is_exact and is_ghost) or (is_kw_match and is_ghost) or is_exact:
-                                disp = f"{prefix}\\{sname}"
-                                if disp not in seen_reg:
-                                    seen_reg.add(disp)
-                                    found_keys.append({
-                                        "display": disp,
-                                        "root_name": prefix.split("\\")[0],
-                                        "subkey": f"{subkey}\\{sname}",
-                                        "is_uninstall_entry": True,
-                                        "is_ghost": is_ghost,
-                                    })
-                    except Exception:
-                        continue
-        except Exception:
-            continue
+        # 3. The program's own settings key
+        for root, subkey, prefix in (
+            (winreg.HKEY_CURRENT_USER, r"Software", "HKCU\\Software"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software", "HKLM\\Software"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node", "HKLM\\Software\\WOW6432Node"),
+        ):
+            try:
+                with winreg.OpenKey(root, subkey, 0, winreg.KEY_READ) as k:
+                    names = [winreg.EnumKey(k, i) for i in range(winreg.QueryInfoKey(k)[0])]
+            except OSError:
+                continue
+            for sname in names:
+                if sname.lower() in PROTECTED_NAMES_LEFTOVERS or not _is_leftover_name(sname):
+                    continue
+                found_keys.append({
+                    "display": f"{prefix}\\{sname}",
+                    "root_name": prefix.split("\\")[0],
+                    "subkey": f"{subkey}\\{sname}",
+                })
+
+    # 4. Its orphan entry in the list of installed programs (exact name only)
+    for e in entries:
+        if e["is_ghost"] and e["name"].lower() == target:
+            found_keys.append({
+                "display": e["display"],
+                "root_name": e["root_name"],
+                "subkey": e["subkey"],
+                "is_uninstall_entry": True,
+                "is_ghost": True,
+            })
 
     found_folders.sort(key=lambda x: x["size_bytes"], reverse=True)
-    total_items = len(found_folders) + len(found_files) + len(found_keys)
     _remember_leftover_scan(app_name, found_folders, found_files, found_keys)
+    total_bytes = sum(x["size_bytes"] for x in found_folders + found_files)
+    result = _empty_leftovers(app_name)
+    result.update(
+        keywords=keywords,
+        folders=found_folders,
+        files=found_files,
+        registry_keys=found_keys,
+        total_bytes=total_bytes,
+        total_formatted=format_bytes(total_bytes),
+        total_items=len(found_folders) + len(found_files) + len(found_keys),
+    )
+    return result
 
-    return {
-        "app_name": app_name,
-        "keywords": keywords,
-        "folders": found_folders,
-        "files": found_files,
-        "registry_keys": found_keys,
-        "total_bytes": total_bytes,
-        "total_formatted": format_bytes(total_bytes),
-        "total_items": total_items,
-    }
+
+def _backup_reg_key(display: str) -> Optional[Path]:
+    """Export the key to a .reg file (double-click restores it). None when it could not be saved."""
+    folder = get_data_dir() / "registry_backups"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        leaf = re.sub(r"[^\w.-]+", "_", display.split("\\")[-1])[:60]
+        target = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{leaf}-{time.time_ns() % 1000000:06d}.reg"
+        res = subprocess.run(
+            ["reg.exe", "export", display, str(target), "/y"],
+            capture_output=True,
+            timeout=20,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        return target if res.returncode == 0 and target.exists() and target.stat().st_size > 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def _reg_key_exists(root_key, subkey_path: str) -> bool:
@@ -672,6 +771,10 @@ def clean_app_leftovers(
     removed_keys = 0
     errors: List[str] = []
 
+    if is_still_installed(app_name):
+        errors.append(f"'{app_name}' ainda está instalado. Desinstale antes de remover as sobras.")
+        folders, files, registry_keys = [], [], []
+
     allowed = _allowed_leftovers(app_name)
 
     for f_str in folders:
@@ -682,12 +785,10 @@ def clean_app_leftovers(
         if not p.exists() or not _is_safe_leftover_target(p):
             continue
         try:
-            sz = sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.is_dir() else 0
-            send2trash.send2trash(str(p))
-            cleaned_bytes += sz
+            cleaned_bytes += move_to_trash(str(p))
             removed_folders += 1
         except Exception as e:
-            errors.append(f"Pasta {p.name}: não foi possível enviar para a Lixeira ({e})")
+            errors.append(f"Pasta {p.name}: {e}")
 
     for f_str in files:
         p = Path(f_str)
@@ -697,13 +798,12 @@ def clean_app_leftovers(
         if not p.exists() or not _is_safe_leftover_target(p):
             continue
         try:
-            sz = p.stat().st_size if p.is_file() else 0
-            send2trash.send2trash(str(p))
-            cleaned_bytes += sz
+            cleaned_bytes += move_to_trash(str(p))
             removed_files += 1
         except Exception as e:
-            errors.append(f"Arquivo {p.name}: não foi possível enviar para a Lixeira ({e})")
+            errors.append(f"Arquivo {p.name}: {e}")
 
+    reg_backups: List[str] = []
     pending_reg: List[Dict[str, Any]] = []
     for rk in registry_keys:
         root_name = str(rk.get("root_name", "")).upper()
@@ -726,6 +826,11 @@ def clean_app_leftovers(
         if not is_uninstall_subkey and ("microsoft" in sub_low or "windows" in sub_low):
             continue
         root = winreg.HKEY_CURRENT_USER if root_name == "HKCU" else winreg.HKEY_LOCAL_MACHINE
+        backup = _backup_reg_key(disp)
+        if backup is None:
+            errors.append(f"Chave {leaf} mantida: não foi possível salvar uma cópia antes de remover")
+            continue
+        reg_backups.append(str(backup))
 
         if _delete_reg_key_recursive(root, subkey, full_display_path=disp, allow_uac=False):
             removed_keys += 1
@@ -767,9 +872,9 @@ def clean_app_leftovers(
             title=f"Caçador de Sobras: {app_name or 'Aplicativo'}",
             details=(
                 f"Removidas {removed_folders} pastas, {removed_files} arquivos e {removed_keys} chaves de registro "
-                f"({format_bytes(cleaned_bytes)} recuperados)"
+                f"({format_bytes(cleaned_bytes)} movidos para a Lixeira)"
             ),
-            bytes_cleaned=cleaned_bytes,
+            # Space is only freed, and counted, when the Recycle Bin is emptied
             files_removed=removed_folders + removed_files,
         )
 
@@ -780,5 +885,6 @@ def clean_app_leftovers(
         "removed_keys": removed_keys,
         "cleaned_bytes": cleaned_bytes,
         "cleaned_formatted": format_bytes(cleaned_bytes),
+        "registry_backup_dir": os.path.dirname(reg_backups[0]) if reg_backups else None,
         "errors": errors,
     }

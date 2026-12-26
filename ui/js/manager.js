@@ -157,19 +157,12 @@ function renderProgramsTable() {
       <td style="color:var(--text-secondary); font-size:12px;">${escapeHtml(p.install_date)}</td>
       <td style="text-align:right;">
         <div style="display:flex; gap:6px; justify-content:flex-end;">
-          <button class="btn btn-sm btn-secondary prog-deep-clean-btn" data-fidx="${idx}" title="Caçar pastas órfãs e chaves de registro residuais">Deep Clean</button>
           <button class="btn btn-sm btn-danger prog-uninstall-btn" data-fidx="${idx}">${p.is_ghost ? "Remover Órfão" : "Desinstalar"}</button>
         </div>
       </td>
     </tr>
   `).join("");
 
-  tbody.querySelectorAll(".prog-deep-clean-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const p = filtered[Number(btn.getAttribute("data-fidx"))];
-      if (p) scanLeftoversForApp(p.name, p.publisher || "");
-    });
-  });
   tbody.querySelectorAll(".prog-uninstall-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       const p = filtered[Number(btn.getAttribute("data-fidx"))];
@@ -276,6 +269,20 @@ async function scanLeftoversForApp(appName, publisher = "") {
       badge.className = data.total_items > 0 ? "badge badge-green" : "badge badge-cyan";
     }
 
+    if (data.still_installed) {
+      badge.textContent = "Ainda instalado";
+      badge.className = "badge badge-amber";
+      list.innerHTML = `
+        <div style="text-align:center; padding:26px; color:var(--text-secondary); font-size:13px;">
+          <div style="font-weight:700; color:var(--text-primary); margin-bottom:6px;">${escapeHtml(appName)} ainda está instalado</div>
+          Termine a desinstalação na janela do Windows e procure de novo. Enquanto o programa existe, os arquivos dele estão em uso e não são sobras.
+          <div style="margin-top:14px;"><button class="btn btn-sm btn-primary" id="btn-leftovers-retry">Procurar de novo</button></div>
+        </div>`;
+      document.getElementById("btn-leftovers-retry").addEventListener("click", () => scanLeftoversForApp(appName, publisher));
+      if (sizeEl) sizeEl.textContent = "Total selecionado: 0 B";
+      return;
+    }
+
     if (data.total_items === 0) {
       list.innerHTML = `
         <div style="text-align:center; padding:30px; color:var(--accent-emerald);">
@@ -289,8 +296,10 @@ async function scanLeftoversForApp(appName, publisher = "") {
       return;
     }
 
+    if (desc) desc.textContent = "Encontradas pelo nome do programa. Confira cada item e marque o que quer remover. Pastas e arquivos vão para a Lixeira, e as chaves são salvas em um arquivo .reg antes.";
     let itemsHtml = "";
 
+    // Nothing starts selected, except the orphan entry the user asked to remove
     // Folders
     if (data.folders && data.folders.length > 0) {
       itemsHtml += `<div style="font-size:11px; text-transform:uppercase; letter-spacing:0.8px; color:var(--text-secondary); font-weight:700; margin-top:4px;">Pastas Residuais no Disco (${data.folders.length})</div>`;
@@ -298,7 +307,7 @@ async function scanLeftoversForApp(appName, publisher = "") {
         itemsHtml += `
           <label style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:8px; cursor:pointer;">
             <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-              <input type="checkbox" class="leftover-folder-cb" data-idx="${idx}" checked onchange="updateLeftoversSelectedTotal()">
+              <input type="checkbox" class="leftover-folder-cb" data-idx="${idx}" onchange="updateLeftoversSelectedTotal()">
               <div style="min-width:0; overflow:hidden;">
                 <div style="font-weight:600; font-size:12.5px;">📁 ${escapeHtml(f.name)}</div>
                 <div style="font-size:11px; color:var(--text-secondary); white-space:nowrap; text-overflow:ellipsis; overflow:hidden;">${escapeHtml(f.path)}</div>
@@ -317,7 +326,7 @@ async function scanLeftoversForApp(appName, publisher = "") {
         itemsHtml += `
           <label style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:8px; cursor:pointer;">
             <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-              <input type="checkbox" class="leftover-file-cb" data-idx="${idx}" checked onchange="updateLeftoversSelectedTotal()">
+              <input type="checkbox" class="leftover-file-cb" data-idx="${idx}" onchange="updateLeftoversSelectedTotal()">
               <div style="min-width:0; overflow:hidden;">
                 <div style="font-weight:600; font-size:12.5px;">📄 ${escapeHtml(f.name)}</div>
                 <div style="font-size:11px; color:var(--text-secondary); white-space:nowrap; text-overflow:ellipsis; overflow:hidden;">${escapeHtml(f.path)}</div>
@@ -340,7 +349,7 @@ async function scanLeftoversForApp(appName, publisher = "") {
         itemsHtml += `
           <label style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:8px; cursor:pointer;">
             <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-              <input type="checkbox" class="leftover-reg-cb" data-idx="${idx}" checked onchange="updateLeftoversSelectedTotal()">
+              <input type="checkbox" class="leftover-reg-cb" data-idx="${idx}" ${rk.is_uninstall_entry ? "checked" : ""} onchange="updateLeftoversSelectedTotal()">
               <div style="min-width:0; overflow:hidden;">
                 <div style="font-weight:600; font-size:12.5px;">🔑 ${escapeHtml(rk.display)}</div>
                 <div style="font-size:11px; color:var(--text-secondary);">${subDesc}</div>
@@ -454,7 +463,12 @@ async function cleanSelectedLeftovers() {
 
     const totalRemoved = (data.removed_folders || 0) + (data.removed_files || 0) + (data.removed_keys || 0);
     if (data.success && totalRemoved > 0) {
-      showToast(`Deep Clean concluído! ${data.cleaned_formatted} recuperados (${data.removed_folders + data.removed_files} itens e ${data.removed_keys} chaves).`, "success");
+      const moved = data.removed_folders + data.removed_files;
+      showToast([
+        moved ? `${moved} item(ns) na Lixeira (${data.cleaned_formatted})` : "",
+        data.removed_keys ? `${data.removed_keys} chave(s) removida(s), com cópia em ${data.registry_backup_dir}` : ""
+      ].filter(Boolean).join(". ") + ".", "success");
+      if (data.errors && data.errors.length) showToast(data.errors[0], "error");
       await loadHistoryStats();
       await loadInstalledPrograms();
     } else if (data.errors && data.errors.length > 0) {

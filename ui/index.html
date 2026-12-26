@@ -986,16 +986,17 @@
 
       <!-- ================= TAB 3: ARQUIVOS GRANDES ================= -->
       <section id="tab-large-files" class="tab-pane">
+        <div class="drive-pills-bar" id="lf-drive-pills"></div>
         <div class="toolbar">
           <div>
-            <label style="font-size:12px; color:var(--text-secondary); display:block; margin-bottom:4px;">Local da Busca:</label>
+            <label style="font-size:12px; color:var(--text-secondary); display:block; margin-bottom:4px;">Disco ou Pasta:</label>
             <select id="lf-preset-select" class="select-control" onchange="onPresetChange()">
-              <option value="">Pasta do Usuário (Padrão)</option>
+              <option value="">Carregando unidades...</option>
             </select>
           </div>
           <div style="flex:1; min-width:200px;">
-            <label style="font-size:12px; color:var(--text-secondary); display:block; margin-bottom:4px;">Ou digite o caminho:</label>
-            <input type="text" id="lf-custom-path" class="input-control" style="width:100%;" placeholder="Ex: C:\Users\pedro" />
+            <label style="font-size:12px; color:var(--text-secondary); display:block; margin-bottom:4px;">Caminho selecionado (editável):</label>
+            <input type="text" id="lf-custom-path" class="input-control" style="width:100%;" placeholder="Ex: D:\ ou C:\Users\pedro" oninput="syncDrivePillsFromInput()" />
           </div>
           <div>
             <label style="font-size:12px; color:var(--text-secondary); display:block; margin-bottom:4px;">Tamanho Mínimo:</label>
@@ -1012,6 +1013,7 @@
               <option value="all">Todas as Categorias</option>
               <option value="Vídeos & Mídia">Vídeos & Mídia</option>
               <option value="ISOs & Instaladores">ISOs & Instaladores</option>
+              <option value="Discos Virtuais / VMs">Discos Virtuais / VMs</option>
               <option value="Compactados & Backups">Compactados & Backups</option>
               <option value="Jogos, IA & Dados">Jogos, IA & Dados</option>
               <option value="Projetos & Bancos de Dados">Projetos & Bancos de Dados</option>
@@ -1055,6 +1057,7 @@
         </div>
 
         <div class="card" style="padding:0; overflow:hidden;">
+          <div id="lf-safety-bar" class="lf-safety-bar" style="display:none;"></div>
           <div class="table-wrap">
             <table class="data-table">
               <thead>
@@ -1084,9 +1087,15 @@
       <section id="tab-duplicates" class="tab-pane">
         <div class="toolbar" style="justify-content:space-between;">
           <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap; flex:1;">
-            <div style="min-width:280px; flex:1;">
-              <label style="font-size:12px; color:var(--text-secondary); display:block; margin-bottom:4px;">Pasta para Verificar (vazio = Downloads, Documentos, Imagens, Vídeos, Desktop):</label>
-              <input type="text" id="dup-custom-path" class="input-control" style="width:100%;" placeholder="Padrão: Todas as pastas principais do seu usuário" />
+            <div>
+              <label style="font-size:12px; color:var(--text-secondary); display:block; margin-bottom:4px;">Disco ou Pasta:</label>
+              <select id="dup-preset-select" class="select-control" onchange="onDupPresetChange()">
+                <option value="">Pastas principais do usuário (Padrão)</option>
+              </select>
+            </div>
+            <div style="min-width:220px; flex:1;">
+              <label style="font-size:12px; color:var(--text-secondary); display:block; margin-bottom:4px;">Caminho selecionado (vazio = padrão):</label>
+              <input type="text" id="dup-custom-path" class="input-control" style="width:100%;" placeholder="Padrão: Downloads, Documentos, Imagens, Vídeos, Desktop" />
             </div>
             <div>
               <label style="font-size:12px; color:var(--text-secondary); display:block; margin-bottom:4px;">Ignorar menores que:</label>

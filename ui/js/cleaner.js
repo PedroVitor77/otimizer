@@ -59,7 +59,9 @@ function renderJunkScan(data) {
             ${escapeHtml(cat.name)}
             ${cat.blocked
               ? `<span class="badge badge-amber" style="margin-left:6px;">Requer administrador</span>`
-              : `<span class="badge badge-green" style="margin-left:6px;">Seguro</span>`}
+              : cat.safe === false
+                ? `<span class="badge badge-red" style="margin-left:6px;">Permanente</span>`
+                : `<span class="badge badge-green" style="margin-left:6px;">Seguro</span>`}
           </div>
           <div class="category-desc">${escapeHtml(cat.description)}</div>
           ${cat.samples && cat.samples.length ? `<div class="category-samples">Ex: ${escapeHtml(cat.samples.slice(0, 2).join(" | "))}</div>` : ""}
@@ -159,26 +161,110 @@ function formatBytesJs(b) {
 const formatBytes = formatBytesJs;
 
 // ================= LARGE FILES SCANNER =================
+let scannerPresetsCache = [];
+
 async function loadScannerPresets() {
   try {
     const res = await fetch("/api/scanner/presets");
     const data = await res.json();
+    const presets = data.presets || [];
+    scannerPresetsCache = presets;
+    const drives = presets.filter(p => p.kind === "drive");
+    const folders = presets.filter(p => p.kind !== "drive");
+
+    const buildOptionsHtml = (includeDefault) => {
+      let html = includeDefault ? `<option value="">Pastas principais do usuário (Padrão)</option>` : "";
+      if (drives.length) {
+        html += `<optgroup label="Discos / Unidades">${drives.map(p => `<option value="${escapeHtml(p.path)}">${escapeHtml(p.name)}</option>`).join("")}</optgroup>`;
+      }
+      if (folders.length) {
+        html += `<optgroup label="Pastas Rápidas">${folders.map(p => `<option value="${escapeHtml(p.path)}">${escapeHtml(p.name)}</option>`).join("")}</optgroup>`;
+      }
+      return html;
+    };
+
     const sel = document.getElementById("lf-preset-select");
-    if (data.presets && data.presets.length) {
-      sel.innerHTML = data.presets.map(p => `<option value="${escapeHtml(p.path)}">${escapeHtml(p.name)}</option>`).join("");
-      document.getElementById("lf-custom-path").value = data.presets[0].path;
+    if (sel && presets.length) {
+      sel.innerHTML = buildOptionsHtml(false);
+      // Default to first quick user folder if present, otherwise first drive
+      const defaultPreset = folders[0] || drives[0] || presets[0];
+      sel.value = defaultPreset.path;
+      const customInput = document.getElementById("lf-custom-path");
+      if (customInput) customInput.value = defaultPreset.path;
+    }
+
+    const dupSel = document.getElementById("dup-preset-select");
+    if (dupSel && presets.length) {
+      dupSel.innerHTML = buildOptionsHtml(true);
+    }
+
+    // 1-click Drive & Quick-User pills in Large Files tab
+    const pillsWrap = document.getElementById("lf-drive-pills");
+    if (pillsWrap && presets.length) {
+      const quickButtons = [
+        ...drives.map(d => ({
+          path: d.path,
+          title: `💾 Disco ${d.drive || d.path}`,
+          sub: d.total_gb != null ? `${d.free_gb} GB livres / ${d.total_gb} GB` : "",
+        })),
+        ...(folders[0] ? [{ path: folders[0].path, title: `👤 ${folders[0].name}`, sub: "" }] : []),
+      ];
+      pillsWrap.innerHTML = quickButtons.map((b, idx) => `
+        <button type="button" class="drive-pill-btn" data-pidx="${idx}" data-path="${escapeHtml(b.path)}">
+          <span>${escapeHtml(b.title)}</span>
+          ${b.sub ? `<span class="drive-pill-sub">${escapeHtml(b.sub)}</span>` : ""}
+        </button>
+      `).join("");
+      pillsWrap.querySelectorAll(".drive-pill-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const path = btn.getAttribute("data-path") || "";
+          selectLargeFilesPath(path);
+        });
+      });
+      syncDrivePillsFromInput();
     }
   } catch (e) {}
+}
+
+function selectLargeFilesPath(path) {
+  const input = document.getElementById("lf-custom-path");
+  const sel = document.getElementById("lf-preset-select");
+  if (input) input.value = path;
+  if (sel) {
+    const match = Array.from(sel.options).find(o => o.value.toLowerCase() === path.toLowerCase());
+    if (match) sel.value = match.value;
+  }
+  syncDrivePillsFromInput();
+}
+
+function syncDrivePillsFromInput() {
+  const input = document.getElementById("lf-custom-path");
+  const cur = (input ? input.value.trim() : "").toLowerCase();
+  document.querySelectorAll("#lf-drive-pills .drive-pill-btn").forEach(btn => {
+    const p = (btn.getAttribute("data-path") || "").toLowerCase();
+    btn.classList.toggle("active", Boolean(cur) && p === cur);
+  });
 }
 
 function onPresetChange() {
   const val = document.getElementById("lf-preset-select").value;
   if (val) {
     document.getElementById("lf-custom-path").value = val;
+    syncDrivePillsFromInput();
+  }
+}
+
+function onDupPresetChange() {
+  const sel = document.getElementById("dup-preset-select");
+  const input = document.getElementById("dup-custom-path");
+  if (sel && input) {
+    input.value = sel.value || "";
   }
 }
 
 const lfEmptyRow = (text) => `<tr><td colspan="7" style="text-align:center; padding:34px; color:var(--text-secondary);">${text}</td></tr>`;
+let lfSafetyFilter = "all";
+let lfLastMinSizeMb = 100;
 
 async function scanLargeFiles() {
   const targetPath = document.getElementById("lf-custom-path").value.trim();
@@ -188,7 +274,11 @@ async function scanLargeFiles() {
   const tbody = document.getElementById("lf-table-body");
 
   btn.disabled = true;
+  lfSafetyFilter = "all";
+  lfLastMinSizeMb = minSizeMb;
   document.getElementById("lf-summary-grid").style.display = "none";
+  const safetyBar = document.getElementById("lf-safety-bar");
+  if (safetyBar) safetyBar.style.display = "none";
   document.getElementById("lf-check-all").checked = false;
   tbody.innerHTML = lfEmptyRow(`Procurando arquivos maiores que ${minSizeMb} MB...`);
 
@@ -258,17 +348,109 @@ function renderLargeFiles(data, minSizeMb) {
   }
 
   if (!lastLargeFiles.length) {
+    const safetyBar = document.getElementById("lf-safety-bar");
+    if (safetyBar) safetyBar.style.display = "none";
     tbody.innerHTML = lfEmptyRow(`Nenhum arquivo maior que ${minSizeMb} MB encontrado neste local.`);
     return;
   }
-  tbody.innerHTML = lastLargeFiles.map((f, idx) => `
+  renderLargeFilesSafetyBar();
+  renderLargeFilesTable();
+}
+
+function setLfSafetyFilter(level) {
+  lfSafetyFilter = level || "all";
+  const checkAll = document.getElementById("lf-check-all");
+  if (checkAll) checkAll.checked = false;
+  renderLargeFilesSafetyBar();
+  renderLargeFilesTable();
+}
+
+function renderLargeFilesSafetyBar() {
+  const bar = document.getElementById("lf-safety-bar");
+  if (!bar) return;
+  if (!lastLargeFiles.length) {
+    bar.style.display = "none";
+    return;
+  }
+  const stats = {
+    all: { count: 0, bytes: 0 },
+    safe: { count: 0, bytes: 0 },
+    review: { count: 0, bytes: 0 },
+    avoid: { count: 0, bytes: 0 },
+    system: { count: 0, bytes: 0 },
+  };
+  lastLargeFiles.forEach(f => {
+    const lvl = f.safety_level || (f.protected ? "system" : "review");
+    const sz = f.size_bytes || 0;
+    stats.all.count += 1;
+    stats.all.bytes += sz;
+    if (stats[lvl]) {
+      stats[lvl].count += 1;
+      stats[lvl].bytes += sz;
+    }
+  });
+
+  const defs = [
+    { key: "all", cls: "", icon: "📋", label: "Todos" },
+    { key: "safe", cls: "pill-safe", icon: "✅", label: "Seguro apagar" },
+    { key: "review", cls: "pill-review", icon: "👀", label: "Revisar" },
+    { key: "avoid", cls: "pill-avoid", icon: "🚫", label: "Não apagar (Jogos/Apps)" },
+    { key: "system", cls: "pill-system", icon: "🔒", label: "Sistema" },
+  ];
+
+  const pillsHtml = defs
+    .filter(d => d.key === "all" || stats[d.key].count > 0)
+    .map(d => {
+      const st = stats[d.key];
+      const active = lfSafetyFilter === d.key ? " active" : "";
+      const meta = d.key === "all"
+        ? `${st.count}`
+        : `${st.count} · ${formatBytesJs(st.bytes)}`;
+      return `<button type="button" class="safety-filter-pill ${d.cls}${active}" onclick="setLfSafetyFilter('${d.key}')">${d.icon} ${d.label} <span class="safety-filter-meta">(${meta})</span></button>`;
+    })
+    .join("");
+
+  bar.style.display = "flex";
+  bar.innerHTML = `
+    <div class="lf-safety-pills">${pillsHtml}</div>
+    <span style="font-size:11.5px; color:var(--ink-3);">Passe o mouse no selo para ver o motivo completo</span>
+  `;
+}
+
+function renderLargeFilesTable() {
+  const tbody = document.getElementById("lf-table-body");
+  if (!tbody) return;
+  const rows = lastLargeFiles
+    .map((f, idx) => ({ f, idx }))
+    .filter(({ f }) => {
+      if (lfSafetyFilter === "all") return true;
+      const lvl = f.safety_level || (f.protected ? "system" : "review");
+      return lvl === lfSafetyFilter;
+    });
+
+  if (!rows.length) {
+    tbody.innerHTML = lfEmptyRow("Nenhum arquivo nesta categoria de segurança.");
+    return;
+  }
+
+  const safetyIcon = { safe: "✅", review: "👀", avoid: "🚫", system: "🔒" };
+
+  tbody.innerHTML = rows.map(({ f, idx }) => {
+    const lvl = f.safety_level || (f.protected ? "system" : "review");
+    const lbl = f.safety_label || (f.protected ? "Sistema (Bloqueado)" : "Revisar");
+    const reason = f.safety_reason || f.protection_reason || "";
+    const ico = safetyIcon[lvl] || "👀";
+    return `
     <tr>
       <td>
-        <input type="checkbox" class="lf-row-check" data-idx="${idx}" ${f.protected ? "disabled" : ""} />
+        <input type="checkbox" class="lf-row-check" data-idx="${idx}" data-safety="${escapeHtml(lvl)}" ${f.protected ? "disabled" : ""} />
       </td>
       <td>
         <div style="font-weight:600; color:var(--text-primary);">${escapeHtml(f.name)}</div>
-        ${f.protected ? `<span class="badge badge-amber" title="${escapeHtml(f.protection_reason)}">Protegido pelo Sistema</span>` : ""}
+        <div class="lf-safety-meta">
+          <span class="safety-badge ${escapeHtml(lvl)}" title="${escapeHtml(reason)}">${ico} ${escapeHtml(lbl)}</span>
+          ${reason ? `<span class="lf-safety-hint" title="${escapeHtml(reason)}">${escapeHtml(reason)}</span>` : ""}
+        </div>
       </td>
       <td><span class="badge badge-cyan">${escapeHtml(f.category)}</span></td>
       <td style="font-weight:700; color:var(--cobalt);">${escapeHtml(f.size_formatted)}</td>
@@ -279,13 +461,24 @@ function renderLargeFiles(data, minSizeMb) {
         ${!f.protected ? `<button class="btn btn-sm btn-danger" onclick="trashFileByIdx(${idx})">Lixeira</button>` : ""}
       </td>
     </tr>
-  `).join("");
+  `;
+  }).join("");
 }
 
 function toggleAllLargeFiles(checked) {
+  let skippedAvoid = 0;
   document.querySelectorAll(".lf-row-check:not(:disabled)").forEach(cb => {
+    const lvl = cb.getAttribute("data-safety") || "review";
+    if (checked && lvl === "avoid" && lfSafetyFilter !== "avoid") {
+      cb.checked = false;
+      skippedAvoid += 1;
+      return;
+    }
     cb.checked = checked;
   });
+  if (checked && skippedAvoid > 0) {
+    showToast(`${skippedAvoid} arquivo(s) marcados como "Não apagar (Jogos/Apps)" foram pulados por segurança.`, "info");
+  }
 }
 
 async function openPathInExplorer(pathStr) {
@@ -304,25 +497,37 @@ function openFileByIdx(idx) {
 function trashConfirmOptions(files, permanent) {
   const totalBytes = files.reduce((s, f) => s + (f.size_bytes || 0), 0);
   const n = files.length;
-  const items = files.map(f => ({ name: f.name, detail: f.size_formatted }));
+  const avoidFiles = files.filter(f => f.safety_level === "avoid");
+  const items = files.map(f => ({
+    name: f.name,
+    detail: f.safety_level === "avoid" ? `${f.size_formatted} · ⚠ ${f.safety_label || "Não apagar"}` : f.size_formatted,
+  }));
+  const avoidNote = avoidFiles.length
+    ? `ATENÇÃO: ${avoidFiles.length} arquivo(s) pertencem a jogos, VMs ou aplicativos instalados. Apagá-los pode corromper o programa — para liberar espaço de jogos, prefira desinstalar o jogo inteiro.`
+    : "";
   if (permanent) {
     return {
-      title: n === 1 ? "Excluir permanentemente?" : `Excluir ${n} arquivos permanentemente?`,
+      title: avoidFiles.length
+        ? "Cuidado: excluir arquivo de jogo/app permanentemente?"
+        : (n === 1 ? "Excluir permanentemente?" : `Excluir ${n} arquivos permanentemente?`),
       message: "Os arquivos abaixo serão apagados do disco:",
       items,
       total: `${formatBytesJs(totalBytes)} no total`,
-      note: "Eles não passam pela Lixeira e não podem ser recuperados.",
+      note: avoidNote ? `${avoidNote} Além disso, eles não passam pela Lixeira e não podem ser recuperados.` : "Eles não passam pela Lixeira e não podem ser recuperados.",
       confirmLabel: n === 1 ? "Excluir arquivo" : `Excluir ${n} arquivos`,
       tone: "danger"
     };
   }
   return {
-    title: n === 1 ? "Mover para a Lixeira?" : `Mover ${n} arquivos para a Lixeira?`,
+    title: avoidFiles.length
+      ? "Cuidado: mover arquivo de jogo/app para a Lixeira?"
+      : (n === 1 ? "Mover para a Lixeira?" : `Mover ${n} arquivos para a Lixeira?`),
     message: "Os arquivos abaixo vão para a Lixeira do Windows:",
     items,
     total: `${formatBytesJs(totalBytes)} no total`,
-    note: "Você pode restaurá-los pela Lixeira enquanto ela não for esvaziada.",
-    confirmLabel: "Mover para a Lixeira"
+    note: avoidNote || "Você pode restaurá-los pela Lixeira enquanto ela não for esvaziada.",
+    confirmLabel: avoidFiles.length ? "Mover mesmo assim" : "Mover para a Lixeira",
+    tone: avoidFiles.length ? "danger" : "primary"
   };
 }
 
@@ -358,7 +563,9 @@ async function removeFilesApi(paths, permanent) {
     const data = await res.json();
     if (data.removed_count > 0) {
       const verb = permanent ? "excluído(s)" : "movido(s) para a Lixeira";
-      showToast(`${data.removed_count} arquivo(s) ${verb}, ${data.formatted_freed} liberados.`, "success");
+      showToast(permanent
+        ? `${data.removed_count} arquivo(s) ${verb}, ${data.formatted_freed} liberados.`
+        : `${data.removed_count} arquivo(s) ${verb} (${data.formatted_freed}). O espaço é liberado quando ela for esvaziada.`, "success");
       await loadHistoryStats();
     }
     if (data.errors && data.errors.length) {
@@ -438,8 +645,9 @@ function renderDuplicates(data) {
         ${g.files.map((f, fi) => `
           <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:7px 10px; background:var(--paper); border-radius:6px; font-size:12.5px;">
             <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-              <input type="checkbox" class="dup-file-check" data-group="${gi}" data-file="${fi}" data-original="${f.is_original ? '1' : '0'}" ${!f.is_original ? 'checked' : ''} />
+              <input type="checkbox" class="dup-file-check" data-group="${gi}" data-file="${fi}" data-original="${f.is_original ? '1' : '0'}" ${isSafeExtraCopy(f) ? 'checked' : ''} />
               ${f.is_original ? `<span class="badge badge-green">Original</span>` : `<span class="badge badge-red">Cópia Extra</span>`}
+              ${f.safety_level === "avoid" ? `<span class="badge badge-amber" title="${escapeHtml(f.safety_reason || "")}">${escapeHtml(f.safety_label)}</span>` : ""}
               <span class="path-cell" style="max-width:none;" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</span>
             </div>
             <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
@@ -461,18 +669,26 @@ function renderDuplicates(data) {
   });
 }
 
+// Copies inside games, apps and virtual machines are needed where they are, even when identical
+function isSafeExtraCopy(f) {
+  return !f.is_original && f.safety_level !== "avoid";
+}
+
 function autoSelectDuplicateCopies() {
+  let kept = 0;
   document.querySelectorAll(".dup-file-check").forEach(cb => {
-    cb.checked = cb.getAttribute("data-original") === "0";
+    const f = lastDupGroups[Number(cb.getAttribute("data-group"))].files[Number(cb.getAttribute("data-file"))];
+    cb.checked = isSafeExtraCopy(f);
+    if (!f.is_original && !cb.checked) kept++;
   });
-  showToast("Todas as cópias extras foram selecionadas (mantendo 1 original de cada arquivo).", "info");
+  showToast(`Cópias extras selecionadas, mantendo 1 original de cada arquivo.${kept ? ` ${kept} de jogos ou apps ficaram de fora.` : ""}`, "info");
 }
 
 async function trashSelectedDuplicates() {
   const files = Array.from(document.querySelectorAll(".dup-file-check:checked")).map(cb => {
     const g = lastDupGroups[Number(cb.getAttribute("data-group"))];
     const f = g && g.files[Number(cb.getAttribute("data-file"))];
-    return f ? { name: f.path, path: f.path, size_bytes: g.size_bytes, size_formatted: g.size_formatted, is_original: f.is_original } : null;
+    return f ? { name: f.path, path: f.path, size_bytes: g.size_bytes, size_formatted: g.size_formatted, is_original: f.is_original, safety_level: f.safety_level, safety_label: f.safety_label } : null;
   }).filter(Boolean);
   if (!files.length) {
     showToast("Nenhuma cópia duplicada selecionada.", "error");
@@ -520,7 +736,7 @@ async function scanNodeModulesNow() {
     list.innerHTML = currentNodeModules.map((p, idx) => `
       <label style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:8px; cursor:pointer;">
         <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-          <input type="checkbox" class="nm-project-cb" data-idx="${idx}" checked>
+          <input type="checkbox" class="nm-project-cb" data-idx="${idx}">
           <div style="min-width:0; overflow:hidden;">
             <div style="font-weight:600; font-size:13px; display:flex; align-items:center; gap:6px;">
               📦 ${escapeHtml(p.project_name)}
@@ -571,11 +787,12 @@ async function cleanSelectedNodeModules() {
     });
     const data = await res.json();
     if (data.success) {
-      showToast(`${data.cleaned_formatted} liberados! ${data.removed_count} pasta(s) node_modules enviadas para a Lixeira.`, "success");
+      showToast(`${data.removed_count} pasta(s) node_modules na Lixeira (${data.cleaned_formatted}). O espaço é liberado quando ela for esvaziada.`, "success");
+      if (data.errors && data.errors.length) showToast(data.errors[0], "error");
       await loadHistoryStats();
       await scanNodeModulesNow();
     } else {
-      showToast("Erro ao limpar node_modules.", "error");
+      showToast(data.errors && data.errors[0] ? data.errors[0] : "Erro ao limpar node_modules.", "error");
     }
   } catch (e) {
     showToast("Erro ao conectar ao serviço de limpeza.", "error");

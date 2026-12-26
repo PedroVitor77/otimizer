@@ -7,17 +7,24 @@ import subprocess
 import threading
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from send2trash import send2trash
+import psutil
 
 from core.health import format_bytes, is_link_or_junction
 from core.history import record_action
 from core.jobs import NullReporter, ProgressReporter
+from core.trash import move_to_trash
 
 CATEGORY_EXTENSIONS: Dict[str, set] = {
     "Vídeos & Mídia": {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".mpg", ".mpeg", ".wav", ".flac", ".mp3"},
-    "ISOs & Instaladores": {".iso", ".exe", ".msi", ".img", ".vhd", ".vhdx", ".ova", ".vmdk", ".cab", ".msix"},
+    "ISOs & Instaladores": {".iso", ".exe", ".msi", ".img", ".cab", ".msix"},
+    "Discos Virtuais / VMs": {".vhd", ".vhdx", ".ova", ".vmdk"},
     "Compactados & Backups": {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".tgz", ".bak", ".old", ".dmp"},
-    "Jogos, IA & Dados": {".pak", ".bin", ".dat", ".ucas", ".utoc", ".upk", ".vpk", ".rpf", ".bundle", ".gguf", ".safetensors", ".onnx", ".pt", ".pth", ".ckpt"},
+    "Jogos, IA & Dados": {
+        ".pak", ".bin", ".dat", ".ucas", ".utoc", ".upk", ".vpk", ".rpf", ".bundle",
+        ".bdt", ".bhd", ".bsa", ".ba2", ".forge", ".cas", ".pck", ".wad", ".assets",
+        ".psdb", ".nup", ".nsp", ".xci", ".chd", ".rvz", ".wbfs",
+        ".gguf", ".safetensors", ".onnx", ".pt", ".pth", ".ckpt",
+    },
     "Projetos & Bancos de Dados": {".pdf", ".psd", ".ai", ".prproj", ".aep", ".blend", ".db", ".sqlite", ".sqlite3", ".mdf", ".ldf", ".parquet", ".duckdb", ".csv", ".xlsx"},
 }
 
@@ -70,11 +77,218 @@ def _is_path_reparse_or_link(filepath: str) -> bool:
 
 
 def classify_file(filepath: str) -> str:
-    ext = os.path.splitext(filepath)[1].lower()
+    lower = filepath.lower()
+    if lower.endswith((".vhdx.zst", ".vhd.zst", ".vmdk.zst")):
+        return "Discos Virtuais / VMs"
+    ext = os.path.splitext(lower)[1]
     for cat, exts in CATEGORY_EXTENSIONS.items():
         if ext in exts:
             return cat
     return "Outros Arquivos"
+
+
+_SHADER_CACHE_DIRS = {
+    "dxcache", "d3dscache", "glcache", "nv_cache", "shadercache",
+    "shader_cache", "pipelinecache", "vkcache",
+}
+_SAFE_TEMP_DIRS = {"temp", "tmp", "crashdumps", "minidump", "crashes"}
+_LOG_DIRS = {"logs", "log", "wer", "reportarchive", "reportqueue"}
+_SAFE_DISPOSABLE_EXTS = {".dmp", ".mdmp", ".hdmp", ".tmp", ".temp", ".etl", ".log"}
+_VM_DISK_EXTS = {".vhdx", ".vhd", ".vmdk", ".ova", ".vdi", ".qcow2"}
+_GAME_DIR_MARKERS = {
+    "steamlibrary", "steamapps", "riot games", "epic games", "ubisoft",
+    "ea games", "origin games", "battle.net", "gog galaxy", "xboxgames",
+    "rockstar games", "blizzard", "shootergame", "fortnitegame",
+    "elden ring", "elden ring nightreign", "counter-strike", "valorant",
+    "league of legends", "genshin impact", "hoyogame",
+}
+_GAME_ASSET_EXTS = {
+    ".ucas", ".utoc", ".pak", ".upk", ".vpk", ".rpf", ".bdt", ".bhd",
+    ".bsa", ".ba2", ".forge", ".cas", ".vdf", ".wad", ".assets", ".ress", ".psdb",
+}
+_ROM_EXTS = {
+    ".nup", ".nsp", ".xci", ".wbfs", ".rvz", ".chd", ".cso", ".gcz",
+    ".cia", ".3ds", ".nds", ".z64", ".n64", ".gcm", ".rom",
+}
+_AI_MODEL_EXTS = {".gguf", ".safetensors", ".onnx", ".pt", ".pth", ".ckpt"}
+_ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".tgz", ".zst"}
+_MEDIA_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".mpg", ".mpeg", ".wav", ".flac", ".mp3"}
+_PROJECT_EXTS = {".pdf", ".psd", ".ai", ".prproj", ".aep", ".blend", ".db", ".sqlite", ".sqlite3", ".mdf", ".ldf", ".parquet", ".duckdb", ".csv", ".xlsx"}
+
+
+def evaluate_file_safety(
+    filepath: str,
+    protected: bool = False,
+    protection_reason: str = "",
+) -> Dict[str, str]:
+    """Classify how safe it is for the user to delete a large file."""
+    if protected:
+        return {
+            "level": "system",
+            "label": "Sistema (Bloqueado)",
+            "reason": protection_reason or "Protegido pelo sistema Windows.",
+        }
+
+    norm = os.path.normcase(os.path.abspath(filepath))
+    lower_path = norm.lower().replace("/", "\\")
+    parts = [p for p in lower_path.split("\\") if p]
+    dir_parts = set(parts[:-1])
+    parent_dir = parts[-2] if len(parts) >= 2 else ""
+    fname = parts[-1] if parts else ""
+    ext = os.path.splitext(fname)[1]
+
+    # 1. Clearly safe caches, dumps, temp and Windows Update leftovers
+    if dir_parts & _SHADER_CACHE_DIRS:
+        return {
+            "level": "safe",
+            "label": "Seguro apagar",
+            "reason": "Cache de shaders da GPU — é recriado automaticamente quando necessário.",
+        }
+
+    if "\\softwaredistribution\\download\\" in lower_path or "\\$windows.~bt\\" in lower_path or "\\$windows.~ws\\" in lower_path:
+        return {
+            "level": "safe",
+            "label": "Seguro apagar",
+            "reason": "Resíduo de atualização do Windows — seguro apagar.",
+        }
+
+    # The extension alone proves nothing: "vendas.log" or "banco.dmp" in a personal folder is the user's data
+    in_system_area = bool({"appdata", "programdata", "windows"} & dir_parts)
+    if (ext in _SAFE_DISPOSABLE_EXTS and in_system_area and dir_parts & (_SAFE_TEMP_DIRS | _LOG_DIRS)) or (dir_parts & _SAFE_TEMP_DIRS and (in_system_area or "\\saved\\crashes\\" in lower_path or "\\saved\\logs\\" in lower_path)):
+        return {
+            "level": "safe",
+            "label": "Seguro apagar",
+            "reason": "Arquivo temporário, log ou relatório de erro — seguro apagar.",
+        }
+
+    if "downloads" in dir_parts:
+        if ext in {".msi", ".msix"}:
+            return {
+                "level": "safe",
+                "label": "Seguro apagar",
+                "reason": "Instalador em Downloads — seguro apagar se já instalou.",
+            }
+        if ext == ".exe" and (parent_dir == "downloads" or any(tok in fname for tok in ("setup", "install", "installer"))):
+            return {
+                "level": "safe",
+                "label": "Seguro apagar",
+                "reason": "Instalador em Downloads — seguro apagar se o programa já foi instalado.",
+            }
+
+    # 2. Virtual machines / WSL / container virtual disks
+    if ext in _VM_DISK_EXTS or fname.endswith((".vhdx.zst", ".vhd.zst", ".vmdk.zst")):
+        return {
+            "level": "avoid",
+            "label": "Não apagar (VM/App)",
+            "reason": "Disco virtual de VM, WSL ou app (como Docker/Claude). Apagar pode perder dados ou quebrar o app.",
+        }
+
+    # 3. Replays / demos (even if inside game or AppData folders)
+    if ext in {".replay", ".dem"}:
+        return {
+            "level": "review",
+            "label": "Revisar (Replay)",
+            "reason": "Replay ou gravação de partida — pode apagar se não quiser guardar.",
+        }
+
+    # 4. Installed games & game engine containers
+    in_game_dir = (
+        bool(dir_parts & _GAME_DIR_MARKERS)
+        or "\\content\\paks\\" in lower_path
+        or any(marker in lower_path for marker in ("\\elden ring", "\\riot games\\", "\\steamapps\\", "\\epic games\\"))
+    )
+    if in_game_dir:
+        if "appdata" in dir_parts and ("cache" in fname or any("cache" in p for p in dir_parts)):
+            return {
+                "level": "review",
+                "label": "Revisar (Cache)",
+                "reason": "Cache local de jogo — pode liberar espaço, mas o jogo pode baixar/recriar depois.",
+            }
+        return {
+            "level": "avoid",
+            "label": "Não apagar (Jogo)",
+            "reason": "Arquivo essencial de jogo instalado — para liberar espaço, desinstale o jogo completo.",
+        }
+
+    if fname.startswith("pakchunk") or ext in _GAME_ASSET_EXTS:
+        return {
+            "level": "avoid",
+            "label": "Não apagar (Jogo)",
+            "reason": "Pacote de dados de jogo (Unreal/Steam/FromSoft) — apagar vai corromper o jogo.",
+        }
+
+    # 5. Backups .bak / .old outside game & system folders
+    if ext in {".bak", ".old"}:
+        return {
+            "level": "review",
+            "label": "Revisar (Backup)",
+            "reason": "Cópia de segurança (.bak/.old) — pode ser a única cópia do original. Confirme antes de apagar.",
+        }
+
+    # 6. Internal app data folders
+    if "appdata" in dir_parts or "programdata" in dir_parts:
+        if "cache" in fname or any("cache" in p for p in dir_parts):
+            return {
+                "level": "review",
+                "label": "Revisar (Cache)",
+                "reason": "Cache interno de aplicativo — geralmente recriado se apagado, confirme antes.",
+            }
+        return {
+            "level": "avoid",
+            "label": "Não apagar (App)",
+            "reason": "Dados internos de aplicativo instalado — apagar manualmente pode quebrar o programa.",
+        }
+
+    # 7. Personal / reviewable files with clear hints
+    if ext in _ROM_EXTS:
+        return {
+            "level": "review",
+            "label": "Revisar (ROM)",
+            "reason": "ROM ou pacote de emulador — seguro apagar apenas se não for mais jogar.",
+        }
+    if ext in _AI_MODEL_EXTS:
+        return {
+            "level": "review",
+            "label": "Revisar (IA)",
+            "reason": "Modelo local de IA — seguro apagar se não usa mais (pode baixar novamente depois).",
+        }
+    if ext in _ARCHIVE_EXTS:
+        loc_hint = " em Downloads" if "downloads" in dir_parts else ""
+        return {
+            "level": "review",
+            "label": "Revisar",
+            "reason": f"Arquivo compactado{loc_hint} — seguro apagar se já extraiu ou não precisa mais.",
+        }
+    if ext in _MEDIA_EXTS:
+        return {
+            "level": "review",
+            "label": "Revisar (Mídia)",
+            "reason": "Vídeo ou áudio pessoal — apague apenas se não quiser guardar.",
+        }
+    if ext in {".exe", ".msi", ".msix", ".iso", ".img"}:
+        return {
+            "level": "review",
+            "label": "Revisar",
+            "reason": "Executável ou imagem ISO — confirme se é um instalador avulso antes de apagar.",
+        }
+    if ext in _SAFE_DISPOSABLE_EXTS:
+        return {
+            "level": "review",
+            "label": "Revisar",
+            "reason": "Log, despejo ou temporário fora das pastas do sistema — pode ser dado seu ou de um programa.",
+        }
+    if ext in _PROJECT_EXTS:
+        return {
+            "level": "review",
+            "label": "Revisar (Projeto)",
+            "reason": "Documento, projeto ou banco de dados pessoal — confirme antes de apagar.",
+        }
+
+    return {
+        "level": "review",
+        "label": "Revisar",
+        "reason": "Verifique na pasta de origem se este arquivo ainda é necessário antes de apagar.",
+    }
 
 
 def _check_single_path_protected(norm_path: str) -> Tuple[bool, str]:
@@ -92,8 +306,13 @@ def _check_single_path_protected(norm_path: str) -> Tuple[bool, str]:
         return True, f"Biblioteca ou driver de sistema ({ext})"
 
     local_app = os.path.normcase(os.environ.get("LOCALAPPDATA", ""))
-    if local_app and norm_path.startswith(os.path.normcase(os.path.join(local_app, "Microsoft", "WindowsApps"))):
-        return True, "Executável de aplicativo da Microsoft Store"
+    if local_app:
+        if norm_path.startswith(os.path.normcase(os.path.join(local_app, "Microsoft", "WindowsApps"))):
+            return True, "Executável de aplicativo da Microsoft Store"
+        if norm_path.startswith(os.path.normcase(os.path.join(local_app, "wsl") + os.sep)) or norm_path.startswith(
+            os.path.normcase(os.path.join(local_app, "Docker", "wsl") + os.sep)
+        ):
+            return True, "Disco virtual do WSL / Docker protegido contra exclusão acidental"
 
     return False, ""
 
@@ -123,17 +342,62 @@ def is_protected_file(filepath: str) -> Tuple[bool, str]:
     return False, ""
 
 
-def get_scan_presets() -> List[Dict[str, str]]:
+def get_scan_presets() -> List[Dict[str, Any]]:
     user_home = Path.home()
-    presets = [
-        {"id": "user_home", "name": f"Pasta do Usuário ({user_home.name})", "path": str(user_home)},
-        {"id": "downloads", "name": "Pasta Downloads", "path": str(user_home / "Downloads")},
-        {"id": "documents", "name": "Pasta Documentos", "path": str(user_home / "Documents")},
-        {"id": "videos", "name": "Pasta Vídeos", "path": str(user_home / "Videos")},
-        {"id": "desktop", "name": "Área de Trabalho", "path": str(user_home / "Desktop")},
-        {"id": "drive_c", "name": "Disco Local Completo (C:\\)", "path": "C:\\"},
+    presets: List[Dict[str, Any]] = []
+
+    # 1. Dynamically detect all mounted local drives (C:\, D:\, E:\, etc.)
+    seen_mounts: Set[str] = set()
+    try:
+        for part in psutil.disk_partitions(all=False):
+            if "cdrom" in (part.opts or "").lower() or not part.fstype:
+                continue
+            mp = part.mountpoint
+            mp_norm = os.path.normcase(mp)
+            if not mp or mp_norm in seen_mounts or not os.path.exists(mp):
+                continue
+            seen_mounts.add(mp_norm)
+            drive_letter = mp.rstrip("\\/")
+            total_gb = None
+            free_gb = None
+            percent = None
+            try:
+                usage = psutil.disk_usage(mp)
+                total_gb = round(usage.total / (1024**3), 1)
+                free_gb = round(usage.free / (1024**3), 1)
+                percent = round(usage.percent, 1)
+            except Exception:
+                pass
+            size_hint = f" ({total_gb} GB · {free_gb} GB livres)" if total_gb is not None else ""
+            presets.append(
+                {
+                    "id": f"drive_{drive_letter.rstrip(':').lower()}",
+                    "kind": "drive",
+                    "drive": drive_letter,
+                    "name": f"Disco {drive_letter}{size_hint}",
+                    "path": mp,
+                    "total_gb": total_gb,
+                    "free_gb": free_gb,
+                    "percent": percent,
+                }
+            )
+    except Exception:
+        if os.path.exists("C:\\"):
+            presets.append({"id": "drive_c", "kind": "drive", "drive": "C:", "name": "Disco Local (C:\\)", "path": "C:\\"})
+
+    # 2. Quick user folders
+    folder_presets = [
+        {"id": "user_home", "kind": "folder", "name": f"Pasta do Usuário ({user_home.name})", "path": str(user_home)},
+        {"id": "downloads", "kind": "folder", "name": "Pasta Downloads", "path": str(user_home / "Downloads")},
+        {"id": "documents", "kind": "folder", "name": "Pasta Documentos", "path": str(user_home / "Documents")},
+        {"id": "videos", "kind": "folder", "name": "Pasta Vídeos", "path": str(user_home / "Videos")},
+        {"id": "desktop", "kind": "folder", "name": "Área de Trabalho", "path": str(user_home / "Desktop")},
     ]
-    return [p for p in presets if os.path.exists(p["path"])]
+    for fp in folder_presets:
+        if os.path.exists(fp["path"]):
+            presets.append(fp)
+
+    return presets
 
 
 def scan_large_files(
@@ -201,6 +465,7 @@ def scan_large_files(
                                 continue
 
                             protected, reason = is_protected_file(fpath)
+                            safety = evaluate_file_safety(fpath, protected=protected, protection_reason=reason)
                             mtime_str = datetime.fromtimestamp(st.st_mtime).strftime("%d/%m/%Y %H:%M")
 
                             category_totals[cat]["size_bytes"] += fsize
@@ -220,6 +485,9 @@ def scan_large_files(
                                     "modified": mtime_str,
                                     "protected": protected,
                                     "protection_reason": reason,
+                                    "safety_level": safety["level"],
+                                    "safety_label": safety["label"],
+                                    "safety_reason": safety["reason"],
                                 }
                             )
                     except Exception:
@@ -309,7 +577,7 @@ def remove_files_safe(filepaths: List[str], permanent: bool = False) -> Dict[str
                 os.chmod(norm_fp, 0o666)
                 os.remove(norm_fp)
             else:
-                send2trash(norm_fp)
+                move_to_trash(norm_fp)
             removed_count += 1
             bytes_freed += fsize
         except Exception as e:
@@ -321,7 +589,8 @@ def remove_files_safe(filepaths: List[str], permanent: bool = False) -> Dict[str
             action_type="large_files",
             title=f"Remoção de Arquivos ({mode_str})",
             details=f"{removed_count} arquivo(s) removido(s) ({format_bytes(bytes_freed)})",
-            bytes_cleaned=bytes_freed,
+            # Space is only freed, and counted, when the Recycle Bin is emptied
+            bytes_cleaned=bytes_freed if permanent else 0,
             files_removed=removed_count,
         )
 
@@ -477,6 +746,7 @@ def scan_duplicates(
                     mtime = datetime.fromtimestamp(os.path.getmtime(ipath)).strftime("%d/%m/%Y %H:%M")
                 except Exception:
                     mtime = ""
+                safety = evaluate_file_safety(ipath)
                 files_info.append(
                     {
                         "path": ipath,
@@ -484,6 +754,9 @@ def scan_duplicates(
                         "folder": os.path.dirname(ipath),
                         "modified": mtime,
                         "is_original": idx == 0,
+                        "safety_level": safety["level"],
+                        "safety_label": safety["label"],
+                        "safety_reason": safety["reason"],
                     }
                 )
 
