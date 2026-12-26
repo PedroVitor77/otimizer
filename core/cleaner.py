@@ -25,6 +25,9 @@ class SHQUERYRBINFO(ctypes.Structure):
     ]
 
 
+# A program or installer may still be using what it put in the temporary folders today
+RECENT_TEMP_SECONDS = 24 * 3600
+
 SHERB_NOCONFIRMATION = 0x00000001
 SHERB_NOPROGRESSUI = 0x00000002
 SHERB_NOSOUND = 0x00000004
@@ -135,8 +138,9 @@ def get_junk_categories() -> List[Dict[str, Any]]:
     return [
         {
             "id": "user_temp",
-            "name": "Arquivos Temporários do Usuário (%TEMP%)",
-            "description": "Arquivos temporários criados por programas e instaladores na sua conta.",
+            "name": "Temporários da sua conta",
+            "description": "Criados por programas e instaladores. Os das últimas 24 horas ficam.",
+            "min_age_s": RECENT_TEMP_SECONDS,
             "safe": True,
             "requires_admin": False,
             "default_checked": True,
@@ -145,8 +149,9 @@ def get_junk_categories() -> List[Dict[str, Any]]:
         },
         {
             "id": "win_temp",
-            "name": "Arquivos Temporários do Windows (C:\\Windows\\Temp)",
-            "description": "Arquivos temporários de serviços e processos do sistema operacional.",
+            "name": "Temporários do Windows",
+            "description": "Criados por serviços do sistema. Os das últimas 24 horas ficam.",
+            "min_age_s": RECENT_TEMP_SECONDS,
             "safe": True,
             "requires_admin": True,
             "default_checked": True,
@@ -155,7 +160,7 @@ def get_junk_categories() -> List[Dict[str, Any]]:
         },
         {
             "id": "prefetch",
-            "name": "Cache Prefetch do Sistema",
+            "name": "Pré-carregamento antigo (Prefetch)",
             "description": "Arquivos de pré-carregamento antigos do Windows (C:\\Windows\\Prefetch).",
             "safe": True,
             "requires_admin": True,
@@ -165,8 +170,8 @@ def get_junk_categories() -> List[Dict[str, Any]]:
         },
         {
             "id": "browser_cache",
-            "name": "Cache de Navegadores (Chrome, Edge, Brave, Opera, Firefox)",
-            "description": "Apenas arquivos de cache de páginas e imagens. Preserva 100% suas senhas, logins e histórico.",
+            "name": "Cache dos navegadores",
+            "description": "Imagens e páginas guardadas pelo Chrome, Edge, Brave, Opera e Firefox. Senhas, logins e histórico ficam.",
             "safe": True,
             "requires_admin": False,
             "default_checked": True,
@@ -175,8 +180,8 @@ def get_junk_categories() -> List[Dict[str, Any]]:
         },
         {
             "id": "app_cache",
-            "name": "Caches de Aplicativos e Shaders (Discord, Spotify, VSCode, GPU)",
-            "description": "Caches acumulados por apps de comunicação, mídia e shaders gráficos antigos.",
+            "name": "Cache de aplicativos e de vídeo",
+            "description": "Discord, Spotify, VS Code e shaders da placa de vídeo. Os jogos recriam os shaders na próxima abertura.",
             "safe": True,
             "requires_admin": False,
             "default_checked": True,
@@ -185,7 +190,7 @@ def get_junk_categories() -> List[Dict[str, Any]]:
         },
         {
             "id": "win_update",
-            "name": "Cache de Downloads do Windows Update",
+            "name": "Downloads antigos do Windows Update",
             "description": "Pacotes de atualização já instalados armazenados em SoftwareDistribution\\Download.",
             "safe": True,
             "requires_admin": True,
@@ -195,8 +200,8 @@ def get_junk_categories() -> List[Dict[str, Any]]:
         },
         {
             "id": "wer_logs",
-            "name": "Relatórios de Erros (WER) e Logs do Sistema",
-            "description": "Relatórios de travamentos passados (Windows Error Reporting) e logs de diagnóstico. Sem administrador, só os da sua conta são limpos.",
+            "name": "Relatórios de erro e logs",
+            "description": "Registros de travamentos passados. Sem administrador, só os da sua conta são limpos.",
             "safe": True,
             "requires_admin": False,
             "default_checked": True,
@@ -212,8 +217,8 @@ def get_junk_categories() -> List[Dict[str, Any]]:
         },
         {
             "id": "thumbnails",
-            "name": "Cache de Miniaturas do Windows Explorer",
-            "description": "Bancos de dados de miniaturas de imagens/vídeos antigos (thumbcache_*.db).",
+            "name": "Miniaturas do Explorador de Arquivos",
+            "description": "O Windows cria de novo ao abrir as pastas.",
             "safe": True,
             "requires_admin": False,
             "default_checked": True,
@@ -222,7 +227,7 @@ def get_junk_categories() -> List[Dict[str, Any]]:
         },
         {
             "id": "recycle_bin",
-            "name": "Lixeira do Windows",
+            "name": "Lixeira",
             "description": "Tudo o que você e o PulsePC mandaram para a Lixeira, em todos os discos. Esvaziar é permanente.",
             "safe": False,
             "requires_admin": False,
@@ -233,8 +238,8 @@ def get_junk_categories() -> List[Dict[str, Any]]:
         },
         {
             "id": "dev_cache",
-            "name": "Caches de Desenvolvimento (Pip, Npm, Yarn, NuGet, Cargo)",
-            "description": "Caches de pacotes baixados por gerenciadores de código (Pip, Npm, Yarn, NuGet, Cargo, Gradle).",
+            "name": "Cache de ferramentas de programação",
+            "description": "Pacotes já baixados pelo pip, npm, Yarn, NuGet, Cargo e Gradle. Eles baixam de novo quando precisar.",
             "safe": True,
             "requires_admin": False,
             "default_checked": True,
@@ -254,8 +259,8 @@ def get_junk_categories() -> List[Dict[str, Any]]:
         },
         {
             "id": "creator_cache",
-            "name": "Caches de Criador de Conteúdo & Mídia (Adobe, CapCut, DaVinci, OBS)",
-            "description": "Arquivos de renderização em cache, previews e logs pesados de editores de vídeo e gravação.",
+            "name": "Cache de editores de vídeo",
+            "description": "Prévias e renderizações temporárias do Adobe, CapCut, DaVinci e OBS.",
             "safe": True,
             "requires_admin": False,
             "default_checked": True,
@@ -275,8 +280,17 @@ def get_junk_categories() -> List[Dict[str, Any]]:
     ]
 
 
+def _is_recent(st: os.stat_result, min_age_s: float) -> bool:
+    """Created or changed less than min_age_s ago. The creation date matters because files
+    extracted by an installer keep the old modification date they had in the package."""
+    if not min_age_s:
+        return False
+    created = getattr(st, "st_birthtime", st.st_ctime)
+    return max(st.st_mtime, created) > time.time() - min_age_s
+
+
 def _scan_directory(
-    dir_path: Path, max_samples: int = 8, reporter: Optional[ProgressReporter] = None
+    dir_path: Path, max_samples: int = 8, reporter: Optional[ProgressReporter] = None, min_age_s: float = 0
 ) -> Tuple[int, int, List[str]]:
     total_size = 0
     file_count = 0
@@ -299,6 +313,8 @@ def _scan_directory(
                             stack.append(entry.path)
                         elif entry.is_file(follow_symlinks=False):
                             st = entry.stat(follow_symlinks=False)
+                            if _is_recent(st, min_age_s):
+                                continue
                             total_size += st.st_size
                             file_count += 1
                             if len(samples) < max_samples:
@@ -333,7 +349,7 @@ def scan_junk(reporter: Optional[ProgressReporter] = None) -> Dict[str, Any]:
                 cat_samples.append(f"Lixeira do Sistema ({rb_items} itens)")
         else:
             for p in cat["paths"]:
-                sz, cnt, smp = _scan_directory(p, reporter=reporter)
+                sz, cnt, smp = _scan_directory(p, reporter=reporter, min_age_s=cat.get("min_age_s", 0))
                 cat_bytes += sz
                 cat_files += cnt
                 for s in smp:
@@ -379,14 +395,18 @@ def scan_junk(reporter: Optional[ProgressReporter] = None) -> Dict[str, Any]:
     }
 
 
-def _clean_directory_contents(dir_path: Path) -> Tuple[int, int, int]:
-    """Delete files and subdirectories inside dir_path without deleting dir_path itself."""
+def _clean_directory_contents(dir_path: Path, min_age_s: float = 0) -> Tuple[int, int, int, int]:
+    """Delete files and subdirectories inside dir_path without deleting dir_path itself.
+
+    Returns (bytes freed, files removed, skipped because locked, kept because newer than min_age_s).
+    """
     bytes_freed = 0
     files_removed = 0
     skipped_locked = 0
+    kept_recent = 0
 
     if not dir_path.exists():
-        return 0, 0, 0
+        return 0, 0, 0, 0
 
     # Manual walk instead of os.walk: os.walk descends into NTFS junctions, which would
     # delete files that live outside the folder being cleaned. Links are left untouched.
@@ -406,9 +426,15 @@ def _clean_directory_contents(dir_path: Path) -> Tuple[int, int, int]:
                     continue
                 if entry.is_dir(follow_symlinks=False):
                     stack.append(entry.path)
-                    subdirs.append(entry.path)
+                    # Dated before its files go away, since deleting them changes the folder's date
+                    if not _is_recent(entry.stat(follow_symlinks=False), min_age_s):
+                        subdirs.append(entry.path)
                     continue
-                sz = entry.stat(follow_symlinks=False).st_size
+                st = entry.stat(follow_symlinks=False)
+                if _is_recent(st, min_age_s):
+                    kept_recent += 1
+                    continue
+                sz = st.st_size
                 os.chmod(entry.path, 0o666)
                 os.remove(entry.path)
                 bytes_freed += sz
@@ -423,7 +449,7 @@ def _clean_directory_contents(dir_path: Path) -> Tuple[int, int, int]:
         except Exception:
             pass
 
-    return bytes_freed, files_removed, skipped_locked
+    return bytes_freed, files_removed, skipped_locked, kept_recent
 
 
 def clean_junk(selected_ids: List[str], record_in_history: bool = True) -> Dict[str, Any]:
@@ -434,6 +460,7 @@ def clean_junk(selected_ids: List[str], record_in_history: bool = True) -> Dict[
     total_freed = 0
     total_removed = 0
     total_skipped = 0
+    total_recent = 0
     details_by_cat = []
 
     for cat in categories:
@@ -448,6 +475,7 @@ def clean_junk(selected_ids: List[str], record_in_history: bool = True) -> Dict[
                     "formatted_freed": format_bytes(0),
                     "files_removed": 0,
                     "skipped_in_use": 0,
+                    "kept_recent": 0,
                     "skipped_no_admin": True,
                 }
             )
@@ -456,6 +484,7 @@ def clean_junk(selected_ids: List[str], record_in_history: bool = True) -> Dict[
         cat_freed = 0
         cat_removed = 0
         cat_skipped = 0
+        cat_recent = 0
 
         if cat["id"] == "recycle_bin":
             rb_freed, rb_removed = empty_recycle_bin()
@@ -463,10 +492,11 @@ def clean_junk(selected_ids: List[str], record_in_history: bool = True) -> Dict[
             cat_removed += rb_removed
         else:
             for p in cat["paths"]:
-                b_freed, f_rem, f_skip = _clean_directory_contents(p)
+                b_freed, f_rem, f_skip, f_recent = _clean_directory_contents(p, cat.get("min_age_s", 0))
                 cat_freed += b_freed
                 cat_removed += f_rem
                 cat_skipped += f_skip
+                cat_recent += f_recent
 
             for pat in cat["patterns"]:
                 for matched in glob.glob(pat):
@@ -484,6 +514,7 @@ def clean_junk(selected_ids: List[str], record_in_history: bool = True) -> Dict[
         total_freed += cat_freed
         total_removed += cat_removed
         total_skipped += cat_skipped
+        total_recent += cat_recent
         details_by_cat.append(
             {
                 "id": cat["id"],
@@ -492,6 +523,7 @@ def clean_junk(selected_ids: List[str], record_in_history: bool = True) -> Dict[
                 "formatted_freed": format_bytes(cat_freed),
                 "files_removed": cat_removed,
                 "skipped_in_use": cat_skipped,
+                "kept_recent": cat_recent,
                 "skipped_no_admin": False,
             }
         )
@@ -499,7 +531,7 @@ def clean_junk(selected_ids: List[str], record_in_history: bool = True) -> Dict[
     if record_in_history and (total_freed > 0 or total_removed > 0):
         record_action(
             action_type="cleaner",
-            title="Limpeza de Arquivos Inúteis",
+            title="Limpeza",
             details=f"Liberados {format_bytes(total_freed)} ({total_removed} arquivos removidos)",
             bytes_cleaned=total_freed,
             files_removed=total_removed,
@@ -510,6 +542,7 @@ def clean_junk(selected_ids: List[str], record_in_history: bool = True) -> Dict[
         "formatted_freed": format_bytes(total_freed),
         "files_removed": total_removed,
         "skipped_in_use": total_skipped,
+        "kept_recent": total_recent,
         "skipped_no_admin": [d["name"] for d in details_by_cat if d["skipped_no_admin"]],
         "is_admin": admin,
         "categories": details_by_cat,
@@ -656,7 +689,7 @@ def clean_inactive_node_modules(paths: List[str]) -> Dict[str, Any]:
     if removed_count > 0:
         record_action(
             action_type="cleaner",
-            title="Limpeza de node_modules Inativos",
+            title="Projetos de programação parados",
             details=f"Removidas {removed_count} pastas node_modules inativas ({format_bytes(cleaned_bytes)} movidos para a Lixeira)",
             files_removed=removed_count,
         )
