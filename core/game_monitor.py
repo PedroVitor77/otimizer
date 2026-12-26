@@ -28,7 +28,6 @@ from core.optimizer import optimize_ram
 
 # WinForms Floating HUD instance
 _hud_form = None
-_hud_label = None
 _hud_context = None
 _hud_enabled = False
 _hud_thread = None
@@ -36,7 +35,7 @@ _hud_lock = threading.Lock()
 _hud_timer = None
 _hud_ready_event = threading.Event()
 _hud_snapshot_lock = threading.Lock()
-_hud_snapshot_text = "🎮 PulsePC HUD  |  ⚡ Standby  |  🔥 GPU: --  |  ⚡ CPU: --  |  🧠 RAM: --  |  📶 --"
+_hud_cells: List[tuple] = [("FPS", "--", "off")]
 _hud_bg_thread: Optional[threading.Thread] = None
 
 
@@ -334,7 +333,7 @@ def optimize_game_session(pid: Optional[int] = None, title: Optional[str] = None
 
 def _hud_ui_worker():
     """Dedicated STA WinForms thread with persistent message pump for the floating gaming HUD."""
-    global _hud_form, _hud_label, _hud_context, _hud_enabled, _hud_timer
+    global _hud_form, _hud_context, _hud_enabled, _hud_timer
 
     try:
         import clr
@@ -343,15 +342,17 @@ def _hud_ui_worker():
         from System.Windows.Forms import (
             Application,
             ApplicationContext,
-            Cursors,
             Form,
             FormBorderStyle,
             FormStartPosition,
-            Label,
             MouseButtons,
+            Screen,
             Timer,
         )
-        from System.Drawing import Color, Font, FontFamily, FontStyle, Pen, Point, Size
+        from System import Single
+        from System.Drawing import Color, Font, FontStyle, GraphicsUnit, Pen, Point, Size, SolidBrush, StringFormat
+        from System.Drawing.Text import TextRenderingHint
+        from System.Reflection import BindingFlags
 
         _hud_context = ApplicationContext()
 
@@ -380,63 +381,102 @@ def _hud_ui_worker():
         f.FormBorderStyle = getattr(FormBorderStyle, "None")
         f.StartPosition = FormStartPosition.Manual
         f.ShowInTaskbar = False
-        f.BackColor = Color.FromArgb(10, 14, 12)
-        f.Opacity = 0.95
+        f.BackColor = Color.FromArgb(11, 14, 17)
+        f.Opacity = 0.94
+        # Drawn off screen first, so the numbers do not flicker
+        f.GetType().GetProperty("DoubleBuffered", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(f, True, None)
 
-        hud_w = 640
-        hud_h = 44
+        scale = f.DeviceDpi / 96.0
+        px = lambda n: int(round(n * scale))
+        hud_h, pad, gap, close_w = px(38), px(16), px(18), px(34)
+        make_font = lambda size, bold: Font(
+            "Segoe UI", Single(size * scale), FontStyle.Bold if bold else FontStyle.Regular, GraphicsUnit.Pixel
+        )
+        big, value_font, label_font = make_font(23, True), make_font(15, True), make_font(13, False)
+        tight = StringFormat.GenericTypographic
+        colors = {
+            "main": Color.FromArgb(155, 226, 45),
+            "warn": Color.FromArgb(245, 184, 61),
+            "off": Color.FromArgb(139, 146, 135),
+            "": Color.FromArgb(242, 245, 239),
+        }
+        label_brush = SolidBrush(Color.FromArgb(179, 186, 174))
+        brushes = {k: SolidBrush(c) for k, c in colors.items()}
+        back_brush = SolidBrush(f.BackColor)
+        line_pen = Pen(Color.FromArgb(57, 66, 74), Single(max(1, px(1))))
+        close_pen = Pen(colors[""], Single(1.6 * scale))
+        state = {"cells": list(_hud_cells), "hover": False}
 
-        try:
-            screen_w = user32.GetSystemMetrics(0)
-        except Exception:
-            screen_w = 1920
+        def draw_text(g, text, font, brush, x):
+            """Draw on the common baseline and return where the text ends."""
+            family = font.FontFamily
+            ascent = font.Size * family.GetCellAscent(font.Style) / family.GetEmHeight(font.Style)
+            g.DrawString(text, font, brush, Single(x), Single(px(27) - ascent), tight)
+            return x + g.MeasureString(text, font, 10000, tight).Width
 
-        x = max(20, (screen_w - hud_w) // 2)
-        y = 30
-        f.Location = Point(x, y)
-        f.Size = Size(hud_w, hud_h)
+        def draw(g):
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit
+            x = pad
+            for i, (label, value, tone) in enumerate(state["cells"]):
+                if i == 0:  # FPS: the number leads, then a divider
+                    x = draw_text(g, value, big, brushes[tone], x) + px(5)
+                    x = draw_text(g, label, label_font, label_brush, x) + gap
+                    if len(state["cells"]) > 1:
+                        g.DrawLine(line_pen, int(x), px(11), int(x), hud_h - px(11))
+                        x += gap
+                else:
+                    x = draw_text(g, label, label_font, label_brush, x) + px(6)
+                    x = draw_text(g, value, value_font, brushes[tone], x) + gap
+            return int(x - gap + pad)
 
-        # Draggable HUD
-        def on_mouse_down(sender, e):
-            if e.Button == MouseButtons.Left:
-                user32.ReleaseCapture()
-                user32.SendMessageW(f.Handle.ToInt64(), 0xA1, 2, 0)
+        def fit_width():
+            g = f.CreateGraphics()
+            try:
+                width = max(draw(g), close_w * 3)
+            finally:
+                g.Dispose()
+            if width == f.Width:
+                return
+            # Grow away from the side of the screen the bar was dragged to
+            area = Screen.FromControl(f).Bounds
+            middle = (f.Left + f.Width / 2.0 - area.Left) / area.Width
+            shift = 0 if middle < 0.34 else (f.Width - width if middle > 0.66 else (f.Width - width) // 2)
+            f.SetBounds(f.Left + shift, f.Top, width, hud_h)
 
-        f.MouseDown += on_mouse_down
-
-        # Custom paint: Neon glowing double border
         def on_paint(sender, e):
-            g = e.Graphics
-            pen = Pen(Color.FromArgb(0, 230, 118), 2.0)
-            g.DrawRectangle(pen, 1, 1, hud_w - 2, hud_h - 2)
-            inner_pen = Pen(Color.FromArgb(35, 0, 230, 118), 1.0)
-            g.DrawRectangle(inner_pen, 3, 3, hud_w - 6, hud_h - 6)
+            draw(e.Graphics)
+            if state["hover"]:  # the close button only shows under the mouse
+                left = f.Width - close_w
+                e.Graphics.FillRectangle(back_brush, left, 0, close_w, hud_h)
+                cx, cy, r = left + close_w // 2, hud_h // 2, px(5)
+                e.Graphics.DrawLine(close_pen, cx - r, cy - r, cx + r, cy + r)
+                e.Graphics.DrawLine(close_pen, cx - r, cy + r, cx + r, cy - r)
+
+        def set_hover(on):
+            state["hover"] = on
+            f.Invalidate()
+
+        # Drag anywhere, close on the button
+        def on_mouse_down(sender, e):
+            if e.Button != MouseButtons.Left:
+                return
+            if e.X >= f.Width - close_w:
+                toggle_floating_hud(False)
+                return
+            user32.ReleaseCapture()
+            user32.SendMessageW(f.Handle.ToInt64(), 0xA1, 2, 0)
 
         f.Paint += on_paint
+        f.MouseDown += on_mouse_down
+        f.MouseEnter += lambda s, e: set_hover(True)
+        f.MouseLeave += lambda s, e: set_hover(False)
 
-        lbl = Label()
-        lbl.Text = _hud_snapshot_text
-        lbl.ForeColor = Color.FromArgb(240, 255, 245)
-        lbl.Font = Font(FontFamily.GenericSansSerif, 9.2, FontStyle.Bold)
-        lbl.Location = Point(14, 12)
-        lbl.AutoSize = False
-        lbl.Size = Size(hud_w - 50, 22)
-        lbl.AutoEllipsis = True
-        lbl.MouseDown += on_mouse_down
-        f.Controls.Add(lbl)
-
-        btn_close = Label()
-        btn_close.Text = "✕"
-        btn_close.ForeColor = Color.FromArgb(180, 200, 190)
-        btn_close.Font = Font(FontFamily.GenericSansSerif, 11, FontStyle.Bold)
-        btn_close.Location = Point(hud_w - 28, 11)
-        btn_close.Size = Size(20, 22)
-        btn_close.Cursor = Cursors.Hand
-        btn_close.Click += lambda s, e: toggle_floating_hud(False)
-        f.Controls.Add(btn_close)
+        area = Screen.PrimaryScreen.Bounds
+        f.MinimumSize = Size(1, 1)
+        f.Size = Size(px(200), hud_h)
+        f.Location = Point(area.Left + (area.Width - f.Width) // 2, area.Top + px(16))
 
         _hud_form = f
-        _hud_label = lbl
         f.Show()
 
         # Set Win32 styles: WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
@@ -444,6 +484,11 @@ def _hud_ui_worker():
         cur_ex = user32.GetWindowLongW(handle, -20)
         user32.SetWindowLongW(handle, -20, cur_ex | 0x00000008 | 0x00000080 | 0x08000000)
         user32.SetWindowPos(handle, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040)
+
+        # Rounded corners on Windows 11; Windows 10 ignores it
+        corner = ctypes.c_int(2)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(handle), 33, ctypes.byref(corner), 4)
+        fit_width()
 
         # Internal lightweight timer reads cached snapshot prepared by background thread
         timer = Timer()
@@ -453,9 +498,11 @@ def _hud_ui_worker():
                 if not _hud_enabled or not _hud_form or _hud_form.IsDisposed:
                     return
                 with _hud_snapshot_lock:
-                    snap_txt = _hud_snapshot_text
-                if lbl and not lbl.IsDisposed and lbl.Text != snap_txt:
-                    lbl.Text = snap_txt
+                    cells = list(_hud_cells)
+                if cells != state["cells"]:
+                    state["cells"] = cells
+                    fit_width()
+                    f.Invalidate()
 
                 # Re-assert topmost on each tick
                 h = _hud_form.Handle.ToInt64()
@@ -479,35 +526,42 @@ def _hud_ui_worker():
         _hud_ready_event.set()
 
 
-def _format_hud_line(telem: Dict[str, Any]) -> str:
+def _build_hud_cells(telem: Dict[str, Any]) -> List[tuple]:
+    """What the bar shows, as (label, value, tone). The first one is always the FPS."""
     gm = telem.get("game") or {}
     hw = telem.get("hardware") or {}
-    pg = telem.get("ping") or {}
+    ping_ms = (telem.get("ping") or {}).get("main")
 
-    game_title = gm.get("name") or "PulsePC HUD"
-    if len(game_title) > 18:
-        game_title = game_title[:16] + "..."
     fps = gm.get("fps_current")
-    fps_txt = f"{fps} FPS" if fps else "FPS --"
-    gpu_load = f"{hw['gpu_load']}%" if hw.get("gpu_load") is not None else "--"
-    gpu_temp = hw.get("gpu_temp")
-    cpu_load = hw.get("cpu_load", 0)
-    ram_gb = hw.get("ram_used_gb", 0)
-    ping_ms = pg.get("main") or "--"
+    if fps:
+        cells = [("FPS", str(fps), "main")]
+    elif gm.get("fps_status") == "needs_admin":
+        cells = [("FPS só como administrador", "--", "off")]
+    else:
+        cells = [("FPS", "--", "off")]
+    if fps and gm.get("fps_1pct_low"):
+        cells.append(("1% low", str(gm["fps_1pct_low"]), ""))
 
-    gpu_str = f"{gpu_temp}°C ({gpu_load})" if gpu_temp is not None else gpu_load
-    return f"🎮 {game_title}  |  ⚡ {fps_txt}  |  🔥 GPU: {gpu_str}  |  ⚡ CPU: {cpu_load}%  |  🧠 RAM: {ram_gb} GB  |  📶 {ping_ms}ms"
+    load, temp = hw.get("gpu_load"), hw.get("gpu_temp")
+    gpu = " ".join(([f"{load}%"] if load is not None else []) + ([f"{temp} °C"] if temp is not None else []))
+    cells.append(("GPU", gpu or "--", "warn" if (temp or 0) >= 85 else "" if gpu else "off"))
+    cells.append(("CPU", f"{hw.get('cpu_load') or 0:.0f}%", "warn" if (hw.get("cpu_load") or 0) >= 90 else ""))
+    ram = f"{hw.get('ram_used_gb') or 0:.1f} GB".replace(".", ",")
+    cells.append(("RAM", ram, "warn" if (hw.get("ram_percent") or 0) >= 90 else ""))
+    if ping_ms:
+        cells.append(("Ping", f"{ping_ms} ms", "warn" if ping_ms >= 100 else ""))
+    return cells
 
 
 def _hud_bg_loop() -> None:
     """Collect HUD telemetry off the WinForms STA thread so the overlay stays responsive."""
-    global _hud_snapshot_text
+    global _hud_cells
     while _hud_enabled:
         try:
             telem = get_gamer_telemetry()
-            txt = _format_hud_line(telem)
+            cells = _build_hud_cells(telem)
             with _hud_snapshot_lock:
-                _hud_snapshot_text = txt
+                _hud_cells = cells
         except Exception:
             pass
         for _ in range(10):
@@ -522,25 +576,6 @@ def _start_hud_bg_worker() -> None:
         return
     _hud_bg_thread = threading.Thread(target=_hud_bg_loop, daemon=True, name="HudTelemetryWorker")
     _hud_bg_thread.start()
-
-
-def _update_hud_text(fps: str, gpu: str, cpu: str, ram: str, ping: str):
-    """Safely update label text from background thread via Invoke."""
-    global _hud_form, _hud_label, _hud_enabled
-    if not _hud_form or not _hud_label or not _hud_enabled:
-        return
-    try:
-        from System.Windows.Forms import MethodInvoker
-        text = f"🎮 {fps}  |  🔥 {gpu}  |  ⚡ {cpu}  |  🧠 {ram}  |  📶 {ping}"
-        def _set():
-            if _hud_label and not _hud_label.IsDisposed:
-                _hud_label.Text = text
-        if _hud_form.InvokeRequired:
-            _hud_form.Invoke(MethodInvoker(_set))
-        else:
-            _set()
-    except Exception:
-        pass
 
 
 def toggle_floating_hud(enable: Optional[bool] = None) -> bool:

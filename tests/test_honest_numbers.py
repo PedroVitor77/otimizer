@@ -218,7 +218,7 @@ def test_telemetry_without_sensors_says_none_instead_of_zero():
          patch.object(game_monitor.booster, "detect_running_game", return_value=None):
         telemetry = game_monitor.get_gamer_telemetry()
     assert telemetry["hardware"]["gpu_load"] is None and telemetry["hardware"]["gpu_temp"] is None
-    assert "GPU: --" in game_monitor._format_hud_line(telemetry)
+    assert ("GPU", "--", "off") in game_monitor._build_hud_cells(telemetry)
 
 
 def test_desktop_has_no_battery_health():
