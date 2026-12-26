@@ -347,7 +347,17 @@ async function startUpdateProcess() {
 
           // Apply update
           setTimeout(async () => {
-            await fetch("/api/updater/apply", { method: "POST" });
+            let message = "Não foi possível abrir o instalador.";
+            try {
+              const aRes = await fetch("/api/updater/apply", { method: "POST" });
+              const applied = await aRes.json();
+              if (applied.success) return;
+              message = applied.message || message;
+            } catch (e) {}
+            showToast(message, "error");
+            if (progressLabel) progressLabel.textContent = "A atualização não foi instalada.";
+            btn.disabled = false;
+            btn.textContent = "Tentar Novamente";
           }, 800);
         } else if (st.status === "error") {
           clearInterval(updatePollTimer);

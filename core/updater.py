@@ -1,12 +1,15 @@
+import ctypes
+from ctypes import wintypes
 import hashlib
 import json
+import msvcrt
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import threading
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, BinaryIO, Dict, Optional, Tuple
 from urllib.parse import urlsplit
 import urllib.error
 import urllib.request
@@ -34,6 +37,7 @@ _download_state: Dict[str, Any] = {
     "total_bytes": 0,
     "file_path": None,
     "verified": False,
+    "sha256": None,
     "error_message": None,
 }
 
@@ -218,7 +222,7 @@ def start_download_update(download_url: str) -> Dict[str, Any]:
             return {"success": False, "message": "Download já em andamento."}
         _download_state.update(
             status="downloading", percent=0, downloaded_bytes=0, total_bytes=0,
-            file_path=None, verified=False, error_message=None,
+            file_path=None, verified=False, sha256=None, error_message=None,
         )
 
     def _fail(msg: str, path: Optional[Path] = None) -> None:
@@ -232,7 +236,7 @@ def start_download_update(download_url: str) -> Dict[str, Any]:
             _download_state["error_message"] = msg
 
     def _worker():
-        # A private folder with a unique name, so no other program can swap the file before it runs.
+        # A new folder with a unique name. The file is checked again, and locked, in apply_update.
         temp_dir = Path(tempfile.mkdtemp(prefix="pulsepc_update_"))
         target_file = temp_dir / f"PulsePC_Setup_{re.sub(r'[^0-9A-Za-z._-]', '', release['tag']) or 'update'}.exe"
 
@@ -273,6 +277,7 @@ def start_download_update(download_url: str) -> Dict[str, Any]:
                 _download_state["percent"] = 100
                 _download_state["file_path"] = str(target_file)
                 _download_state["verified"] = True
+                _download_state["sha256"] = release["sha256"]
         except Exception as e:
             _fail(str(e), target_file)
 
@@ -280,7 +285,40 @@ def start_download_update(download_url: str) -> Dict[str, Any]:
     return {"success": True, "message": "Download iniciado."}
 
 
+# Keeps the installer locked until PulsePC exits
+_installer_lock: Optional[BinaryIO] = None
+
+
+def _open_locked(path: str) -> BinaryIO:
+    """Open a file for reading so that, while it stays open, no other program can write to it,
+    rename it or delete it. Fails if some program already has it open for writing."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING = 0x80000000, 0x1, 3
+    handle = kernel32.CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, None, OPEN_EXISTING, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb")
+
+
+def _discard_installer(message: str) -> Dict[str, Any]:
+    path = get_download_status().get("file_path")
+    try:
+        if path:
+            os.remove(path)
+    except OSError:
+        pass
+    with _download_lock:
+        _download_state.update(status="error", file_path=None, verified=False, sha256=None, error_message=message)
+    return {"success": False, "message": message}
+
+
 def apply_update() -> Dict[str, Any]:
+    global _installer_lock
     status = get_download_status()
     file_path = status.get("file_path")
     if status.get("status") != "ready" or not status.get("verified"):
@@ -288,9 +326,24 @@ def apply_update() -> Dict[str, Any]:
     if not file_path or not os.path.exists(file_path):
         return {"success": False, "message": "Arquivo do instalador não encontrado."}
 
+    # Time passed since the download: lock the file, check it again, and only then run it. The lock
+    # is held until PulsePC exits, so what was checked is what runs.
+    try:
+        locked = _open_locked(file_path)
+    except OSError:
+        return _discard_installer("O instalador está em uso por outro programa e não foi aberto. Baixe a atualização de novo.")
+    try:
+        actual = hashlib.file_digest(locked, "sha256").hexdigest()
+    except OSError:
+        actual = None
+    if not status.get("sha256") or actual != status["sha256"]:
+        locked.close()
+        return _discard_installer("O instalador foi alterado depois do download e não foi aberto. Baixe a atualização de novo.")
+
     try:
         # /CLOSEAPPLICATIONS tells Inno Setup to ask or close the current instance cleanly
         subprocess.Popen([file_path, "/CLOSEAPPLICATIONS"])
+        _installer_lock = locked
 
         # Release runtime locks (Game Booster power plan, PresentMon, HUD) before exiting
         shutdown_runtime()
@@ -299,4 +352,6 @@ def apply_update() -> Dict[str, Any]:
         threading.Timer(1.2, lambda: os._exit(0)).start()
         return {"success": True, "message": "Instalador iniciado! O PulsePC será reiniciado após a instalação."}
     except Exception as e:
+        if _installer_lock is None:
+            locked.close()
         return {"success": False, "message": str(e)}
