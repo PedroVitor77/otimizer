@@ -26,11 +26,8 @@ async function purgeStandbyNow() {
     const res = await fetch("/api/optimizer/standby", { method: "POST" });
     const data = await res.json();
     const resEl = document.getElementById("opt-ram-result");
-    if (resEl) {
-      const kernelMsg = data.purged_kernel_standby ? " (Standby Kernel limpa)" : "";
-      resEl.textContent = `${data.freed_formatted} recuperados${kernelMsg} (${data.percent_before}% → ${data.percent_after}%)!`;
-    }
-    showToast(`Standby List & RAM Real limpas! ${data.freed_formatted} liberados (${data.percent_before}% → ${data.percent_after}%).`, "success");
+    if (resEl) resEl.textContent = data.message;
+    showToast(data.message, data.purged_kernel_standby ? "success" : "info");
     await pollMetrics();
     await loadHistoryStats();
   } catch (e) {
@@ -64,7 +61,12 @@ async function pollGameBoosterStatus() {
         badge.className = "badge badge-green";
       }
       if (details) {
-        details.textContent = `🔥 Prioridade Alta ativa | Standby limpa | ${data.throttled_apps_count || 0} apps desacelerados`;
+        const g = data.active_game;
+        details.textContent = [
+          g.elevated_priority ? "Prioridade alta" : "Prioridade não alterada (o Windows recusou)",
+          g.switched_power ? "Plano de alto desempenho" : "Plano de energia mantido",
+          `${data.throttled_apps_count || 0} apps desacelerados`
+        ].join(" | ");
         details.style.color = "var(--accent-emerald)";
       }
     } else if (data.enabled) {
@@ -168,7 +170,8 @@ async function boostProcessNow(pid, title) {
     });
     const data = await res.json();
     if (data.success) {
-      showToast(`Modo Turbo ativado com sucesso para '${title}'!`, "success");
+      const ok = data.game && data.game.elevated_priority;
+      showToast(ok ? `Modo Turbo ativado para '${title}'.` : `Modo Turbo ativado para '${title}', mas o Windows não deixou mudar a prioridade dele.`, ok ? "success" : "info");
       await pollGameBoosterStatus();
       await pollMetrics();
       await loadHistoryStats();
@@ -215,7 +218,7 @@ function renderBenchmarkResults(result, gain) {
   if (timeEl && result.timestamp) timeEl.textContent = `Último teste: ${result.timestamp}`;
 
   if (cpuScoreEl) cpuScoreEl.textContent = `${(result.cpu_score || 0).toLocaleString("pt-BR")} pts`;
-  if (cpuSubEl) cpuSubEl.textContent = `${((result.cpu_ops_sec || 0) / 1000000).toFixed(1)}M ops/seg`;
+  if (cpuSubEl) cpuSubEl.textContent = `${((result.cpu_mbs || (result.cpu_ops_sec || 0) / 4) / 1024).toFixed(1)} GB/s em SHA-256`;
 
   if (ramScoreEl) ramScoreEl.textContent = `${(result.ram_score || 0).toLocaleString("pt-BR")} pts`;
   if (ramSubEl) ramSubEl.textContent = `${((result.ram_mbs || 0) / 1024).toFixed(1)} GB/s (${result.ram_mbs || 0} MB/s)`;
@@ -224,16 +227,17 @@ function renderBenchmarkResults(result, gain) {
   if (diskSubEl) diskSubEl.textContent = `G: ${result.disk_write_mbs || 0} MB/s | L: ${result.disk_read_mbs || 0} MB/s`;
 
   if (gainEl) {
-    if (gain && gain.percent !== undefined) {
-      const isPos = gain.is_positive;
-      const sign = gain.percent >= 0 ? "+" : "";
+    const sign = gain && gain.percent >= 0 ? "+" : "";
+    if (gain && gain.is_significant) {
       gainEl.innerHTML = `
-        <span class="badge ${isPos ? 'badge-green' : 'badge-amber'}" style="font-size:11px; font-weight:700;">
-          ${sign}${gain.percent}% (${sign}${gain.diff_points} pts pós-otimização)
+        <span class="badge ${gain.is_positive ? "badge-green" : "badge-amber"}" style="font-size:11px; font-weight:700;">
+          ${sign}${gain.percent}% sobre os últimos ${gain.runs_compared} testes
         </span>
       `;
+    } else if (gain && gain.runs_compared >= 3) {
+      gainEl.innerHTML = `<span class="badge badge-cyan" style="font-size:11px;" title="A pontuação do mesmo PC muda de um teste para o outro. Só é ganho ou perda quando sai dessa faixa.">Sem mudança real (${sign}${gain.percent}%)</span>`;
     } else {
-      gainEl.innerHTML = `<span class="badge badge-cyan" style="font-size:11px;">Linha de Base Gravada</span>`;
+      gainEl.innerHTML = `<span class="badge badge-cyan" style="font-size:11px;" title="São necessários pelo menos 3 testes anteriores para comparar">Teste salvo para comparação</span>`;
     }
   }
 }
@@ -304,9 +308,11 @@ async function activateTurboMode() {
     const data = await res.json();
     const resEl = document.getElementById("opt-turbo-result");
     if (resEl) {
-      resEl.textContent = `Plano Ativo: ${data.power_plan} | +${data.ram_freed_mb} MB RAM livre!`;
+      resEl.textContent = `${data.power_plan ? `Plano ativo: ${data.power_plan}` : "O plano de energia não mudou"} | ${data.ram_freed_mb} MB de RAM liberados`;
     }
-    showToast(`Modo Turbo Ativado! Plano '${data.power_plan}' definido e ${data.ram_freed_mb} MB de RAM liberados.`, "success");
+    showToast(data.power_plan
+      ? `Plano '${data.power_plan}' ativo até você trocar, e ${data.ram_freed_mb} MB de RAM liberados.`
+      : `${data.ram_freed_mb} MB de RAM liberados, mas o Windows não aceitou o plano de alto desempenho.`, data.power_plan ? "success" : "info");
     await pollMetrics();
     await loadHistoryStats();
   } catch (e) {
@@ -326,7 +332,7 @@ async function optimizeNetworkNow() {
       document.getElementById("ping-cf").textContent = data.pings.cloudflare_ms !== null ? `${data.pings.cloudflare_ms} ms` : "Sem resp.";
       document.getElementById("ping-gg").textContent = data.pings.google_ms !== null ? `${data.pings.google_ms} ms` : "Sem resp.";
     }
-    showToast("Cache DNS e tabelas de rede otimizados com sucesso!", "success");
+    showToast(data.dns_flushed ? "Cache DNS limpo e latência medida." : "O Windows não conseguiu limpar o cache DNS.", data.dns_flushed ? "success" : "error");
     await loadHistoryStats();
   } catch (e) {
     showToast("Erro ao otimizar rede.", "error");

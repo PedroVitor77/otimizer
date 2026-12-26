@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from statistics import median
 import tempfile
 import threading
 import time
@@ -111,6 +112,24 @@ def _run_disk_bench_win32_unbuffered(disk_temp_path: str, total_mb: int) -> Opti
         return None
     finally:
         k32.VirtualFree(buf, 0, MEM_RELEASE)
+
+
+def compare_with_history(score: int, previous: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Compare a score with the last 5 runs. The same PC easily varies 10% or more between runs, so
+    a difference only counts when the score leaves the range of those runs."""
+    scores = [int(p["pulse_score"]) for p in previous if p.get("pulse_score")][-5:]
+    if not scores:
+        return None
+    reference = median(scores)
+    percent = round((score - reference) / reference * 100, 1)
+    outside = score > max(scores) or score < min(scores)
+    return {
+        "diff_points": round(score - reference),
+        "percent": percent,
+        "is_positive": score >= reference,
+        "is_significant": len(scores) >= 3 and outside and abs(percent) >= 10,
+        "runs_compared": len(scores),
+    }
 
 
 class BenchmarkRunner:
@@ -261,6 +280,7 @@ class BenchmarkRunner:
                 "pulse_score": pulse_score,
                 "cpu_score": cpu_score,
                 "cpu_ops_sec": round(cpu_ops_per_sec),
+                "cpu_mbs": round(cpu_ops_per_sec * len(_CPU_BLOCK) / (1024 * 1024), 1),
                 "ram_score": ram_score,
                 "ram_mbs": round(ram_mbs, 1),
                 "disk_score": disk_score,
@@ -268,21 +288,11 @@ class BenchmarkRunner:
                 "disk_read_mbs": round(read_mbs, 1),
             }
 
-            # Update history and calculate gain compared to previous run
+            # Update history and compare with the previous runs
             history_data = self.load_data()
             prev_result = history_data.get("latest")
-            gain = None
-            if prev_result and prev_result.get("pulse_score"):
-                prev_score = prev_result["pulse_score"]
-                diff = pulse_score - prev_score
-                pct = round((diff / prev_score) * 100, 1)
-                gain = {
-                    "diff_points": diff,
-                    "percent": pct,
-                    "is_positive": diff >= 0,
-                }
-
             all_history = history_data.get("history", [])
+            gain = compare_with_history(pulse_score, all_history)
             all_history.append(result)
             if len(all_history) > 20:
                 all_history = all_history[-20:]
@@ -301,7 +311,7 @@ class BenchmarkRunner:
                 details=(
                     f"PulseScore: {pulse_score} pts | CPU: {cpu_score} | RAM: {round(ram_mbs, 1)} MB/s | "
                     f"Disco: {round(read_mbs, 1)} MB/s"
-                    + (f" ({gain['percent']:+0.1f}% ganho)" if gain else "")
+                    + (f" ({gain['percent']:+0.1f}% em relação aos testes anteriores)" if gain and gain["is_significant"] else "")
                 ),
             )
 

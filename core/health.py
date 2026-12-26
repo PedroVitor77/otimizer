@@ -128,6 +128,52 @@ class _PdhGpuSampler:
 _pdh_sampler = _PdhGpuSampler()
 
 
+class _CpuClock:
+    """Current CPU clock. psutil.cpu_freq() only gives the base clock on Windows, so it never
+    changes; the real one is the base clock times the "% Processor Performance" counter."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._query = None
+        self._counter = None
+        self._failed = False
+        self._last_read = 0.0
+        self._mhz: Optional[int] = None
+
+    def read(self, base_mhz: float) -> Optional[int]:
+        with self._lock:
+            now = time.monotonic()
+            if self._failed or not base_mhz or now - self._last_read < 0.5:
+                return self._mhz
+            self._last_read = now
+            try:
+                import win32pdh
+
+                if self._query is None:
+                    self._query = win32pdh.OpenQuery()
+                    self._counter = win32pdh.AddEnglishCounter(
+                        self._query, r"\Processor Information(_Total)\% Processor Performance"
+                    )
+                    win32pdh.CollectQueryData(self._query)  # the counter needs two samples
+                    time.sleep(0.05)
+                win32pdh.CollectQueryData(self._query)
+            except Exception:
+                self._failed = True
+                return None
+            try:
+                # NOCAP100: above the base clock (turbo) the counter goes past 100
+                pct = win32pdh.GetFormattedCounterValue(
+                    self._counter, win32pdh.PDH_FMT_DOUBLE | win32pdh.PDH_FMT_NOCAP100
+                )[1]
+                self._mhz = int(round(base_mhz * pct / 100.0)) if pct > 0 else None
+            except Exception:
+                self._mhz = None
+            return self._mhz
+
+
+_cpu_clock = _CpuClock()
+
+
 def _get_registry_gpu_vram_map() -> Dict[str, int]:
     """Read true 64-bit GPU VRAM sizes (bytes) from the Windows Display Class registry.
 
@@ -447,8 +493,8 @@ def get_realtime_metrics() -> Dict[str, Any]:
     cpu_percent = psutil.cpu_percent(interval=None)
     cpu_per_core = psutil.cpu_percent(interval=None, percpu=True)
     cpu_freq = psutil.cpu_freq()
-    freq_mhz = round(cpu_freq.current, 0) if cpu_freq else 0
-    freq_max_mhz = round(cpu_freq.max, 0) if cpu_freq and cpu_freq.max else freq_mhz
+    freq_max_mhz = round(cpu_freq.max or cpu_freq.current, 0) if cpu_freq else 0
+    freq_mhz = _cpu_clock.read(freq_max_mhz)
 
     # Memory
     vm = psutil.virtual_memory()
@@ -602,7 +648,8 @@ def get_realtime_metrics() -> Dict[str, Any]:
             "cores_logical": psutil.cpu_count(logical=True) or 1,
             "freq_mhz": freq_mhz,
             "freq_max_mhz": freq_max_mhz,
-            "temp": _query_acpi_thermal(),
+            # Motherboard thermal zone, not the CPU's own sensor (Windows does not expose that one)
+            "board_temp": _query_acpi_thermal(),
         },
         "ram": {
             "total_gb": round(vm.total / (1024**3), 1),

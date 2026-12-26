@@ -49,7 +49,7 @@ async function pollMetrics() {
     // CPU
     const cpuPct = d.cpu.percent;
     document.getElementById("cpu-percent-val").textContent = `${cpuPct}%`;
-    document.getElementById("cpu-freq-badge").textContent = d.cpu.freq_mhz ? `${d.cpu.freq_mhz} MHz` : "Ativo";
+    document.getElementById("cpu-freq-badge").textContent = d.cpu.freq_mhz ? `${d.cpu.freq_mhz} MHz` : "-- MHz";
     document.getElementById("cpu-cores-detail").textContent = `${d.cpu.cores_physical} Núcleos / ${d.cpu.cores_logical} Threads`;
     const cpuBar = document.getElementById("cpu-bar");
     cpuBar.style.width = `${cpuPct}%`;
@@ -106,8 +106,8 @@ async function pollMetrics() {
       if (gpuVal) gpuVal.textContent = "--";
       const gpuSt = document.getElementById("tile-gpu-st");
       if (gpuSt) {
-        gpuSt.textContent = "Standby";
-        gpuSt.className = "tile-status ok";
+        gpuSt.textContent = "Sem leitura";
+        gpuSt.className = "tile-status";
       }
     }
 
@@ -124,7 +124,7 @@ async function pollMetrics() {
         if (topPill) {
           topPill.style.display = "flex";
           const topLbl = document.getElementById("battery-top-label");
-          if (topLbl) topLbl.textContent = bat.power_plugged ? "Carregando" : "Bateria";
+          if (topLbl) topLbl.textContent = bat.power_plugged ? "Na tomada" : "Bateria";
           const topVal = document.getElementById("battery-top-val");
           if (topVal) topVal.textContent = `${bat.percent_remaining}%`;
         }
@@ -139,7 +139,7 @@ async function pollMetrics() {
         if (tileBat) tileBat.textContent = "AC";
         if (tileBatUnit) tileBatUnit.textContent = "";
         if (tileBatSt) {
-          tileBatSt.textContent = "Alimentação 100%";
+          tileBatSt.textContent = "Na tomada";
           tileBatSt.className = "tile-status ok";
         }
       }
@@ -229,29 +229,28 @@ async function pollMetrics() {
         } else if (d.gpu.mem_used_mb) {
           vramEl.textContent = `${(d.gpu.mem_used_mb / 1024).toFixed(1)} GB Dedicada`;
         } else {
-          vramEl.textContent = "Dinâmica / WDDM";
+          vramEl.textContent = "Sem leitura";
         }
       }
       const tempEl = document.getElementById("gpu-dash-temp");
       if (tempEl) {
         if (d.gpu.temp !== null && d.gpu.temp !== undefined) {
           tempEl.textContent = `${d.gpu.temp}°C`;
-        } else if (d.cpu && d.cpu.temp !== null && d.cpu.temp !== undefined) {
-          tempEl.textContent = `CPU: ${d.cpu.temp}°C`;
         } else {
-          tempEl.textContent = "Normal (Estável)";
+          tempEl.textContent = "Sem sensor";
+          tempEl.title = "O Windows não informa a temperatura desta placa de vídeo";
         }
       }
     } else if (hardwareSpecsData && hardwareSpecsData.gpus && hardwareSpecsData.gpus.length > 0) {
       const g0 = hardwareSpecsData.gpus[0];
       const gpuLoadEl = document.getElementById("gpu-dash-load");
-      if (gpuLoadEl) gpuLoadEl.textContent = "Ativa";
+      if (gpuLoadEl) gpuLoadEl.textContent = "--";
       const gpuNameEl = document.getElementById("gpu-dash-name");
       if (gpuNameEl) gpuNameEl.textContent = g0.Name || "Placa de Vídeo";
       const vramEl = document.getElementById("gpu-dash-vram");
       if (vramEl) vramEl.textContent = g0.AdapterRAM_GB ? `${g0.AdapterRAM_GB} GB Total` : "WDDM Integrada";
       const tempEl = document.getElementById("gpu-dash-temp");
-      if (tempEl) tempEl.textContent = "Operacional";
+      if (tempEl) tempEl.textContent = "Sem sensor";
     }
   } catch (err) {
     // Ignore transient polling errors
@@ -286,8 +285,9 @@ async function runQuickBoost() {
     const filesRem = data.cleaner.files_removed;
 
     const kept = data.cleaner.skipped_in_use > 0 ? ` ${fmtInt(data.cleaner.skipped_in_use)} arquivos em uso foram mantidos.` : "";
+    const dns = data.network.dns_flushed ? "cache DNS limpo" : "o cache DNS não pôde ser limpo";
     showToast(
-      `Super Boost concluído: ${ramMb} MB de RAM liberados, ${diskFreed} de lixo removidos (${filesRem} arquivos) e cache DNS limpo.${kept}`,
+      `Super Boost concluído: ${ramMb} MB de RAM liberados, ${diskFreed} de lixo removidos (${filesRem} arquivos) e ${dns}.${kept}`,
       "success"
     );
     await loadHistoryStats();

@@ -311,8 +311,8 @@ def _action_quick_boost():
         try:
             from core.optimizer import quick_boost
             res = quick_boost()
-            cleaned_str = res.get("disk_freed_formatted", "0 B")
-            freed_ram = res.get("ram_freed_mb", 0)
+            cleaned_str = res["cleaner"]["formatted_freed"]
+            freed_ram = res["ram"]["freed_mb"]
             if _tray_icon:
                 from System.Windows.Forms import ToolTipIcon
                 _tray_icon.ShowBalloonTip(
@@ -342,7 +342,7 @@ def _action_toggle_game_mode():
 
         if _tray_icon:
             from System.Windows.Forms import ToolTipIcon
-            msg = "Prioridade Máxima e Plano de Energia Ativados para Jogos!" if new_state else "Modo de Segundo Plano Padrão Restaurado."
+            msg = "O próximo jogo aberto ganha prioridade alta e plano de alto desempenho." if new_state else "Os jogos abertos não serão mais acelerados."
             _tray_icon.ShowBalloonTip(
                 2800,
                 f"Modo Jogo: {'ATIVADO 🎮' if new_state else 'DESATIVADO'}",

@@ -1,4 +1,5 @@
 import ctypes
+from ctypes import wintypes
 import os
 import re
 import subprocess
@@ -16,40 +17,71 @@ PROCESS_QUERY_INFORMATION = 0x0400
 PROCESS_SET_QUOTA = 0x0100
 
 
+class _LUID(ctypes.Structure):
+    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+
+class _TOKEN_PRIVILEGES(ctypes.Structure):
+    _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Luid", _LUID), ("Attributes", wintypes.DWORD)]
+
+
 def enable_windows_privilege(privilege_name: str) -> bool:
+    """Turn on a privilege this process already holds. False when it does not hold it."""
     try:
-        advapi32 = ctypes.windll.advapi32
-        kernel32 = ctypes.windll.kernel32
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.LookupPrivilegeValueW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(_LUID)]
+        advapi32.AdjustTokenPrivileges.argtypes = [
+            wintypes.HANDLE, wintypes.BOOL, ctypes.POINTER(_TOKEN_PRIVILEGES),
+            wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+        ]
         TOKEN_ADJUST_PRIVILEGES = 0x0020
         TOKEN_QUERY = 0x0008
         SE_PRIVILEGE_ENABLED = 0x00000002
 
-        hToken = ctypes.c_void_p()
-        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, ctypes.byref(hToken)):
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, ctypes.byref(token)
+        ):
             return False
-
-        luid = ctypes.c_int64()
-        if not advapi32.LookupPrivilegeValueW(None, privilege_name, ctypes.byref(luid)):
-            kernel32.CloseHandle(hToken)
-            return False
-
-        class LUID_AND_ATTRIBUTES(ctypes.Structure):
-            _fields_ = [('Luid', ctypes.c_int64), ('Attributes', ctypes.c_uint32)]
-
-        class TOKEN_PRIVILEGES(ctypes.Structure):
-            _fields_ = [('PrivilegeCount', ctypes.c_uint32), ('Privileges', LUID_AND_ATTRIBUTES * 1)]
-
-        tp = TOKEN_PRIVILEGES()
-        tp.PrivilegeCount = 1
-        tp.Privileges[0].Luid = luid
-        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED
-
-        advapi32.AdjustTokenPrivileges(hToken, False, ctypes.byref(tp), ctypes.sizeof(tp), None, None)
-        success = kernel32.GetLastError() == 0
-        kernel32.CloseHandle(hToken)
-        return success
+        try:
+            tp = _TOKEN_PRIVILEGES(PrivilegeCount=1, Attributes=SE_PRIVILEGE_ENABLED)
+            if not advapi32.LookupPrivilegeValueW(None, privilege_name, ctypes.byref(tp.Luid)):
+                return False
+            ctypes.set_last_error(0)
+            ok = advapi32.AdjustTokenPrivileges(token, False, ctypes.byref(tp), 0, None, None)
+            # It returns success even when nothing was granted: only the error code tells
+            return bool(ok) and ctypes.get_last_error() == 0
+        finally:
+            kernel32.CloseHandle(token)
     except Exception:
         return False
+
+
+def _standby_bytes() -> Optional[int]:
+    """Size of the standby list (file cache Windows keeps in unused RAM), or None if unreadable."""
+    try:
+        import win32pdh
+
+        query = win32pdh.OpenQuery()
+        try:
+            counters = [
+                win32pdh.AddEnglishCounter(query, f"\\Memory\\Standby Cache {part} Bytes")
+                for part in ("Normal Priority", "Reserve", "Core")
+            ]
+            win32pdh.CollectQueryData(query)
+            return sum(int(win32pdh.GetFormattedCounterValue(c, win32pdh.PDH_FMT_LARGE)[1]) for c in counters)
+        finally:
+            win32pdh.CloseQuery(query)
+    except Exception:
+        return None
+
+
+def _format_mb(mb: float) -> str:
+    return f"{mb} MB" if mb < 1024 else f"{round(mb / 1024, 2)} GB"
 
 
 def _default_excluded_pids() -> Set[int]:
@@ -77,70 +109,71 @@ def purge_standby_list(
     record_in_history: bool = True,
     exclude_pids: Optional[Iterable[int]] = None,
 ) -> Dict[str, Any]:
-    """Purge Windows kernel Standby Memory List using NtSetSystemInformation (requires Admin for kernel list)."""
+    """Empty the Windows standby list (administrator only). Without the permission, frees the idle
+    memory of background programs instead, and says so."""
     vm_before = psutil.virtual_memory()
+    standby_before = _standby_bytes()
 
-    enable_windows_privilege('SeProfileSingleProcessPrivilege')
-    enable_windows_privilege('SeIncreaseQuotaPrivilege')
+    enable_windows_privilege("SeProfileSingleProcessPrivilege")
 
     purged_kernel = False
     try:
         cmd = ctypes.c_int(4)  # MemoryPurgeStandbyList = 4
-        res = ctypes.windll.ntdll.NtSetSystemInformation(80, ctypes.byref(cmd), ctypes.sizeof(cmd))
-        if res == 0:
-            purged_kernel = True
+        purged_kernel = ctypes.windll.ntdll.NtSetSystemInformation(80, ctypes.byref(cmd), ctypes.sizeof(cmd)) == 0
     except Exception:
         pass
 
-    protected = _default_excluded_pids()
-    if exclude_pids:
-        protected.update(int(p) for p in exclude_pids if p)
-
-    # When kernel Standby purge succeeds, skip full working-set eviction so active games/apps don't stutter.
-    # Fall back to safe background-only working-set trimming only if kernel purge lacked privileges.
     trimmed_processes = 0
-    if not purged_kernel:
-        ram_res = optimize_ram(record_in_history=False, exclude_pids=protected, purge_standby=False)
-        trimmed_processes = ram_res.get('trimmed_processes', 0)
+    if purged_kernel:
+        # Standby memory already counts as available, so "RAM in use" does not move: measure the list.
+        time.sleep(0.3)
+        standby_after = _standby_bytes()
+        freed_bytes = max(0, standby_before - standby_after) if None not in (standby_before, standby_after) else 0
+        vm_after = psutil.virtual_memory()
+    else:
+        ram_res = optimize_ram(record_in_history=False, exclude_pids=exclude_pids)
+        trimmed_processes = ram_res["trimmed_processes"]
+        freed_bytes = ram_res["freed_bytes"]
+        vm_after = psutil.virtual_memory()
 
-    time.sleep(0.3)
-    vm_after = psutil.virtual_memory()
-    freed_bytes = max(0, vm_before.used - vm_after.used)
     freed_mb = round(freed_bytes / (1024 * 1024), 1)
+    freed_formatted = _format_mb(freed_mb)
+    if purged_kernel:
+        message = f"Standby List esvaziada: {freed_formatted} de cache de arquivos descartados."
+    else:
+        message = (
+            f"A Standby List não foi limpa: o Windows exige administrador. "
+            f"No lugar, {freed_formatted} ociosos foram liberados de {trimmed_processes} programas."
+        )
 
     if record_in_history:
-        status_str = "Liberado (Kernel)" if purged_kernel else "Liberado via WorkingSets"
         record_action(
-            action_type='standby_purge',
-            title='Limpeza de Standby List & RAM Real',
-            details=f"Cache de Standby: {status_str} | Total liberado: {freed_mb} MB ({vm_before.percent:.1f}% -> {vm_after.percent:.1f}%)",
-            ram_freed_mb=freed_mb,
+            action_type="standby_purge",
+            title="Limpeza da Standby List" if purged_kernel else "Memória ociosa liberada",
+            details=message,
+            # Cache that was already available is not RAM recovered
+            ram_freed_mb=0 if purged_kernel else freed_mb,
         )
 
     return {
-        'success': True,
-        'purged_kernel_standby': purged_kernel,
-        'freed_bytes': freed_bytes,
-        'freed_mb': freed_mb,
-        'freed_formatted': f'{freed_mb} MB' if freed_mb < 1024 else f'{round(freed_mb / 1024, 2)} GB',
-        'percent_before': round(vm_before.percent, 1),
-        'percent_after': round(vm_after.percent, 1),
-        'trimmed_processes': trimmed_processes,
+        "success": True,
+        "purged_kernel_standby": purged_kernel,
+        "message": message,
+        "freed_bytes": freed_bytes,
+        "freed_mb": freed_mb,
+        "freed_formatted": freed_formatted,
+        "percent_before": round(vm_before.percent, 1),
+        "percent_after": round(vm_after.percent, 1),
+        "trimmed_processes": trimmed_processes,
     }
 
 
 def optimize_ram(
     record_in_history: bool = True,
     exclude_pids: Optional[Iterable[int]] = None,
-    purge_standby: bool = True,
 ) -> Dict[str, Any]:
-    enable_windows_privilege('SeProfileSingleProcessPrivilege')
-    if purge_standby:
-        try:
-            cmd = ctypes.c_int(4)
-            ctypes.windll.ntdll.NtSetSystemInformation(80, ctypes.byref(cmd), ctypes.sizeof(cmd))
-        except Exception:
-            pass
+    """Release the idle memory of background programs. The standby list is left alone: it is the
+    disk cache, and emptying it makes games and programs read everything from disk again."""
     vm_before = psutil.virtual_memory()
     used_before = vm_before.used
     pct_before = vm_before.percent
@@ -163,10 +196,11 @@ def optimize_ram(
         try:
             handle = kernel32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA, False, int(pid))
             if handle:
-                res = psapi.EmptyWorkingSet(handle)
-                if res == 0:
-                    kernel32.SetProcessWorkingSetSize(handle, ctypes.c_size_t(-1), ctypes.c_size_t(-1))
-                trimmed_count += 1
+                done = psapi.EmptyWorkingSet(handle)
+                if not done:
+                    done = kernel32.SetProcessWorkingSetSize(handle, ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+                if done:
+                    trimmed_count += 1
         except Exception:
             pass
         finally:
@@ -192,7 +226,7 @@ def optimize_ram(
     return {
         "freed_bytes": freed_bytes,
         "freed_mb": freed_mb,
-        "freed_formatted": f"{freed_mb} MB" if freed_mb < 1024 else f"{round(freed_mb / 1024, 2)} GB",
+        "freed_formatted": _format_mb(freed_mb),
         "percent_before": round(pct_before, 1),
         "percent_after": round(pct_after, 1),
         "used_before_gb": round(used_before / (1024**3), 2),
@@ -234,16 +268,22 @@ def optimize_network(record_in_history: bool = True) -> Dict[str, Any]:
         pass
 
     pings = run_ping_test()
+    dns_flushed = steps[0]["success"]
 
     if record_in_history:
+        cf = pings.get("cloudflare_ms")
         record_action(
             action_type="network",
             title="Otimização de Rede e DNS",
-            details=f"Cache DNS limpo e latência verificada (Cloudflare: {pings.get('cloudflare_ms', '--')} ms)",
+            details=(
+                f"{'Cache DNS limpo' if dns_flushed else 'O cache DNS não pôde ser limpo'}. "
+                f"Latência até a Cloudflare: {f'{cf} ms' if cf is not None else 'sem resposta'}"
+            ),
         )
 
     return {
-        "success": True,
+        "success": dns_flushed,
+        "dns_flushed": dns_flushed,
         "steps": steps,
         "pings": pings,
     }
@@ -319,68 +359,18 @@ def get_power_plans() -> Dict[str, Any]:
 
 
 def activate_turbo_mode() -> Dict[str, Any]:
-    # 1. Try activating High Performance or Ultimate Performance power plan
-    power_info = get_power_plans()
-    plans = power_info.get("plans", [])
-    chosen_plan = None
+    from core.game_booster import _find_best_performance_plan, _get_active_power_plan, _set_active_power_plan
 
-    # Look for High Performance or Ultimate Performance
-    preferred_guids = [
-        "e9a42b02-d5df-448d-aa00-03f14749eb61",  # Ultimate Performance
-        "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",  # High Performance
-    ]
-    existing_guids = {p["guid"]: p["name"] for p in plans}
-
-    target_guid = None
-    for pg in preferred_guids:
-        if pg in existing_guids:
-            target_guid = pg
-            chosen_plan = existing_guids[pg]
-            break
-
-    if not target_guid:
-        # A copy made by an earlier click has a new GUID; reuse it instead of duplicating again.
-        for p in plans:
-            pname = p["name"].lower()
-            if "alto" in pname or "high" in pname or "desempenho" in pname:
-                target_guid = p["guid"]
-                chosen_plan = p["name"]
-                break
-
-    if not target_guid:
-        # Try duplicating High Performance plan if hidden
-        try:
-            subprocess.run(
-                ["powercfg", "-duplicatescheme", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"],
-                capture_output=True,
-                text=True,
-                encoding="oem",
-                errors="replace",
-                timeout=4,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-            power_info = get_power_plans()
-            for p in power_info.get("plans", []):
-                if "alto" in p["name"].lower() or "high" in p["name"].lower() or "desempenho" in p["name"].lower():
-                    target_guid = p["guid"]
-                    chosen_plan = p["name"]
-                    break
-        except Exception:
-            pass
-
-    if target_guid:
-        try:
-            subprocess.run(
-                ["powercfg", "/setactive", target_guid],
-                capture_output=True,
-                text=True,
-                encoding="oem",
-                errors="replace",
-                timeout=4,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-        except Exception:
-            pass
+    # 1. Turn on the High or Ultimate Performance plan, and check that Windows accepted it
+    target_guid = _find_best_performance_plan()
+    plan_active = bool(target_guid) and (
+        _get_active_power_plan() == target_guid
+        or (_set_active_power_plan(target_guid) and _get_active_power_plan() == target_guid)
+    )
+    plan_label = None
+    if plan_active:
+        names = {p["guid"]: p["name"] for p in get_power_plans().get("plans", [])}
+        plan_label = names.get(target_guid) or "Alto desempenho"
 
     # 2. Optimize RAM
     ram_res = optimize_ram(record_in_history=False)
@@ -406,11 +396,10 @@ def activate_turbo_mode() -> Dict[str, Any]:
         except Exception:
             continue
 
-    plan_label = chosen_plan or "Plano de Desempenho Otimizado"
     record_action(
         action_type="turbo",
         title="Modo Turbo Ativado",
-        details=f"Plano '{plan_label}' ativo + {ram_res['freed_mb']} MB de RAM liberados + {len(throttled_procs)} processos em 2º plano contidos",
+        details=f"{f'Plano {plan_label} ativo' if plan_label else 'O plano de energia não mudou'} + {ram_res['freed_mb']} MB de RAM liberados + {len(throttled_procs)} processos em 2º plano contidos",
         ram_freed_mb=ram_res["freed_mb"],
     )
 
@@ -435,7 +424,7 @@ def quick_boost() -> Dict[str, Any]:
         details=(
             f"RAM liberada: {ram_res['freed_mb']} MB | "
             f"Lixo removido: {clean_res['formatted_freed']} ({clean_res['files_removed']} arquivos) | "
-            f"Cache DNS limpo"
+            f"{'Cache DNS limpo' if net_res['dns_flushed'] else 'O cache DNS não pôde ser limpo'}"
         ),
         bytes_cleaned=clean_res["bytes_freed"],
         ram_freed_mb=ram_res["freed_mb"],

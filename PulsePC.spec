@@ -34,6 +34,7 @@ hiddenimports = [
     'win32com.shell',
     'win32com.shell.shell',
     'win32com.shell.shellcon',
+    'win32pdh',
     'psutil',
     'fastapi',
     'starlette',

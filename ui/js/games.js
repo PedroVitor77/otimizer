@@ -148,11 +148,14 @@ async function pollGamerTelemetry() {
     const vramPct = document.getElementById("gamer-vram-pct");
     const vramBar = document.getElementById("gamer-vram-bar");
 
-    if (gpuLoad) gpuLoad.textContent = `${hw.gpu_load || 0}%`;
+    const gpuTxt = hw.gpu_load != null ? `${hw.gpu_load}%` : "--";
+    if (gpuLoad) gpuLoad.textContent = gpuTxt;
     drawGamerGpuRing(hw.gpu_load || 0);
     if (gpuTemp) {
-      gpuTemp.textContent = hw.gpu_temp && hw.gpu_temp !== "--" ? `${hw.gpu_temp} °C` : "-- °C";
-      gpuTemp.className = Number(hw.gpu_temp) > 80 ? "badge badge-amber" : "badge badge-green";
+      const hasTemp = hw.gpu_temp != null;
+      gpuTemp.textContent = hasTemp ? `${hw.gpu_temp} °C` : "Sem sensor";
+      gpuTemp.title = hasTemp ? "" : "O Windows não informa a temperatura desta placa de vídeo";
+      gpuTemp.className = !hasTemp ? "badge badge-cyan" : hw.gpu_temp > 80 ? "badge badge-amber" : "badge badge-green";
     }
     if (gpuName && hw.gpu_name) {
       gpuName.textContent = hw.gpu_name.length > 25 ? hw.gpu_name.slice(0, 22) + "..." : hw.gpu_name;
@@ -176,8 +179,9 @@ async function pollGamerTelemetry() {
 
     if (cpuLoad) cpuLoad.textContent = `${hw.cpu_load || 0}%`;
     if (cpuTemp) {
-      cpuTemp.textContent = hw.cpu_temp && hw.cpu_temp !== "--" ? `${hw.cpu_temp} °C` : "-- °C";
-      cpuTemp.className = Number(hw.cpu_temp) > 80 ? "badge badge-amber" : "badge badge-cyan";
+      cpuTemp.hidden = hw.board_temp == null;
+      cpuTemp.textContent = `Placa-mãe ${hw.board_temp} °C`;
+      cpuTemp.title = "Sensor térmico da placa-mãe. O Windows não informa a temperatura do processador.";
     }
     if (cpuFreq) cpuFreq.textContent = hw.cpu_freq_mhz ? `${hw.cpu_freq_mhz} MHz` : "-- MHz";
     if (cpuBar) cpuBar.style.width = `${Math.min(100, hw.cpu_load || 0)}%`;
@@ -189,31 +193,33 @@ async function pollGamerTelemetry() {
     // 5. Ping Card
     const ping = data.ping || {};
     const pingMain = document.getElementById("gamer-ping-main");
-    const pingRiot = document.getElementById("ping-riot-val");
     const pingValve = document.getElementById("ping-valve-val");
+    const pingAws = document.getElementById("ping-aws-val");
     const pingCf = document.getElementById("ping-cf-val");
     const pingStatus = document.getElementById("gamer-ping-status-badge");
 
-    const fmtMs = (v) => (v ? `${v} ms` : "sem resposta");
-    const available = [ping.riot_br, ping.valve_br, ping.cloudflare].filter(Boolean);
-    const bestPing = available.length ? Math.min(...available) : null;
-    if (pingMain) pingMain.textContent = bestPing ?? "--";
-    if (pingRiot) pingRiot.textContent = fmtMs(ping.riot_br);
-    if (pingValve) pingValve.textContent = fmtMs(ping.valve_br);
+    const fmtMs = (v) => (v ? `${v} ms` : ping.checked ? "sem resposta" : "medindo...");
+    const spPing = ping.main ?? null;
+    if (pingMain) pingMain.textContent = spPing ?? "--";
+    if (pingValve) pingValve.textContent = fmtMs(ping.valve_sp);
+    if (pingAws) pingAws.textContent = fmtMs(ping.aws_sp);
     if (pingCf) pingCf.textContent = fmtMs(ping.cloudflare);
 
     if (pingStatus) {
-      if (bestPing === null) {
+      if (!ping.checked) {
+        pingStatus.textContent = "Medindo";
+        pingStatus.className = "badge badge-cyan";
+      } else if (spPing === null) {
         pingStatus.textContent = "Sem resposta";
         pingStatus.className = "badge badge-amber";
-      } else if (bestPing < 30) {
+      } else if (spPing < 30) {
         pingStatus.textContent = "Excelente";
         pingStatus.className = "badge badge-green";
-      } else if (bestPing < 60) {
+      } else if (spPing < 60) {
         pingStatus.textContent = "Muito Bom";
         pingStatus.className = "badge badge-cyan";
       } else {
-        pingStatus.textContent = "Normal";
+        pingStatus.textContent = spPing < 100 ? "Normal" : "Alto";
         pingStatus.className = "badge badge-amber";
       }
     }
@@ -223,8 +229,8 @@ async function pollGamerTelemetry() {
     if (hudPreview) {
       const fpsStr = fpsOk ? `${game.fps_current}` : "--";
       const ftStr = fpsOk && game.frame_time_ms ? `${game.frame_time_ms} ms` : "-- ms";
-      const pingStr = bestPing !== null ? `${bestPing} ms` : "-- ms";
-      hudPreview.textContent = `FPS ${fpsStr} • Frame ${ftStr} • GPU ${hw.gpu_load || 0}% • CPU ${hw.cpu_load || 0}% • Ping ${pingStr}`;
+      const pingStr = spPing !== null ? `${spPing} ms` : "-- ms";
+      hudPreview.textContent = `FPS ${fpsStr} • Frame ${ftStr} • GPU ${gpuTxt} • CPU ${hw.cpu_load || 0}% • Ping ${pingStr}`;
     }
 
     // 6. Overlay HUD button state
@@ -285,7 +291,7 @@ async function optimizeActiveGameNow() {
       await pollMetrics();
       await loadHistoryStats();
     } else {
-      showToast("Não foi possível aplicar Turbo Gamer.", "error");
+      showToast(data.message || "Não foi possível aplicar Turbo Gamer.", "info");
     }
   } catch (e) {
     showToast("Erro ao ativar Turbo Gamer.", "error");

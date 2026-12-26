@@ -419,7 +419,7 @@
               <div>
                 <div class="card-header" style="margin-bottom:10px;">
                   <span class="card-title" style="font-size:13.5px;">🔥 GPU & VRAM</span>
-                  <span class="badge badge-green" id="gamer-gpu-temp-badge">-- °C</span>
+                  <span class="badge badge-green" id="gamer-gpu-temp-badge">--</span>
                 </div>
                 <div class="gpu-ring-row">
                   <div class="gpu-ring-box">
@@ -446,8 +446,8 @@
             <div class="card" style="padding:16px;">
               <div>
                 <div class="card-header" style="margin-bottom:8px;">
-                  <span class="card-title" style="font-size:13.5px;">⚡ CPU & Turbo Clock</span>
-                  <span class="badge badge-cyan" id="gamer-cpu-temp-badge">-- °C</span>
+                  <span class="card-title" style="font-size:13.5px;">⚡ CPU & Clock</span>
+                  <span class="badge badge-cyan" id="gamer-cpu-temp-badge" hidden></span>
                 </div>
                 <div style="display:flex; align-items:baseline; gap:8px;">
                   <div class="metric-big" id="gamer-cpu-load-display">0%</div>
@@ -468,7 +468,7 @@
             <div class="card" style="padding:16px;">
               <div>
                 <div class="card-header" style="margin-bottom:8px;">
-                  <span class="card-title" style="font-size:13.5px;">📶 Ping nos Jogos (BR)</span>
+                  <span class="card-title" style="font-size:13.5px;">📶 Ping até São Paulo</span>
                   <span class="badge badge-cyan" id="gamer-ping-status-badge">--</span>
                 </div>
                 <div style="display:flex; align-items:baseline; gap:6px;">
@@ -477,9 +477,9 @@
                 </div>
               </div>
               <div class="ping-server-list">
-                <div class="ping-server-row"><span>🎯 Riot Games</span><strong id="ping-riot-val">-- ms</strong></div>
-                <div class="ping-server-row"><span>💣 Valve / CS2</span><strong id="ping-valve-val">-- ms</strong></div>
-                <div class="ping-server-row"><span>🌐 Cloudflare</span><strong id="ping-cf-val">-- ms</strong></div>
+                <div class="ping-server-row" title="Servidores da Valve em São Paulo, por onde passam as partidas de CS2"><span>💣 Valve / CS2</span><strong id="ping-valve-val">-- ms</strong></div>
+                <div class="ping-server-row" title="Data center da Amazon em São Paulo, onde muitos jogos hospedam os servidores do Brasil"><span>🎯 Amazon (AWS)</span><strong id="ping-aws-val">-- ms</strong></div>
+                <div class="ping-server-row"><span>🌐 Internet (Cloudflare)</span><strong id="ping-cf-val">-- ms</strong></div>
               </div>
             </div>
           </div>
@@ -1151,14 +1151,14 @@
               <span class="badge badge-cyan">Instantâneo</span>
             </div>
             <p style="font-size:12.5px; color:var(--text-secondary); margin-bottom:14px;">
-              Libera páginas ociosas de processos (Working Set) e esvazia a <strong>Standby List</strong> do kernel para eliminar micro-travamentos em jogos.
+              O primeiro botão libera a memória ociosa dos programas. O segundo esvazia a <strong>Standby List</strong> (o cache de arquivos do Windows, exige administrador) e só ajuda quando a RAM está quase cheia.
             </p>
             <div id="opt-ram-result" style="font-size:12px; color:var(--accent-emerald); margin-bottom:12px; min-height:18px;"></div>
             <div style="display:flex; flex-direction:column; gap:8px;">
               <button class="btn btn-primary" style="width:100%;" id="btn-opt-ram" onclick="optimizeRamNow()">Liberar Working Sets</button>
               <button class="btn btn-purple" style="width:100%; font-weight:600; display:flex; align-items:center; justify-content:center; gap:6px;" id="btn-opt-standby" onclick="purgeStandbyNow()">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px; height:14px;"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                Limpar Standby List (RAM Real)
+                Limpar Standby List
               </button>
             </div>
           </div>
@@ -1216,7 +1216,7 @@
                 <span class="card-title" style="font-size:16px;">Benchmark Rápido Integrado (PulseScore - 10s)</span>
                 <span class="badge badge-green">Teste Real de Hardware</span>
               </div>
-              <div class="card-subtitle">Mede CPU Multi-core, largura de banda da memória RAM e taxa I/O do disco antes e depois da otimização.</div>
+              <div class="card-subtitle">Mede CPU multi-core, banda da memória RAM e velocidade do disco. O mesmo PC varia de um teste para o outro, por isso a comparação usa os últimos 5.</div>
             </div>
             <button class="btn btn-primary" id="btn-start-benchmark" onclick="startPulseBenchmark()" style="display:flex; align-items:center; gap:6px;">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px; height:16px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>
@@ -1257,7 +1257,7 @@
                   CPU Multi-Core
                 </div>
                 <div id="bench-cpu-score" style="font-size:20px; font-weight:700; color:var(--text-primary); margin:6px 0;">-- pts</div>
-                <div id="bench-cpu-sub" style="font-size:11px; color:var(--text-secondary);">-- ops/seg</div>
+                <div id="bench-cpu-sub" style="font-size:11px; color:var(--text-secondary);">-- GB/s</div>
               </div>
 
               <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border-color); border-radius:10px; padding:14px;">

@@ -595,7 +595,7 @@ document.addEventListener("keydown", (e) => {
 // ================= Quick Command Palette (Ctrl+K) =================
 const COMMAND_PALETTE_ITEMS = [
   { title: "Painel", desc: "Saúde do PC, CPU, RAM, GPU e discos em tempo real", tag: "Aba", run: () => switchTab("tab-dashboard") },
-  { title: "Jogos e FPS", desc: "Monitor gamer ao vivo, frametime, GPU e ping BR", tag: "Aba", run: () => switchTab("tab-games") },
+  { title: "Jogos e FPS", desc: "Monitor gamer ao vivo, frametime, GPU e ping até São Paulo", tag: "Aba", run: () => switchTab("tab-games") },
   { title: "Testes de Periféricos", desc: "Mouse, teclado, controle, monitor e áudio", tag: "Aba", run: () => switchTab("tab-peripherals") },
   { title: "Testar Mouse (Polling Rate & Double-Click)", desc: "Medir Hz, clique duplo, tempo de reação e CPS", tag: "Teste", run: () => { switchTab("tab-peripherals"); switchPeripheralsSubTab("sub-periph-mouse", document.getElementById("btn-sub-periph-mouse")); } },
   { title: "Testar Teclado (NKRO & Chattering)", desc: "Layout ABNT2/ANSI, anti-ghosting e duplo disparo", tag: "Teste", run: () => { switchTab("tab-peripherals"); switchPeripheralsSubTab("sub-periph-keyboard", document.getElementById("btn-sub-periph-keyboard")); } },

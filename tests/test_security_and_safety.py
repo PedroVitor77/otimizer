@@ -128,7 +128,7 @@ def test_create_restore_point_uses_env_var_not_string_interpolation():
 
         class Dummy:
             returncode = 0
-            stdout = ""
+            stdout = "PULSEPC_RP_CREATED"
             stderr = ""
 
         return Dummy()

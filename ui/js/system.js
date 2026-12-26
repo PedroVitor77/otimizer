@@ -121,15 +121,11 @@ async function loadBatteryHealth(force = false) {
           <div style="flex:1;">
             <div style="display:flex; align-items:center; gap:8px;">
               <strong style="font-size:15px; color:var(--text-primary);">${escapeHtml(bat.device_type || "Computador Desktop")}</strong>
-              <span class="badge badge-green">Alimentação Contínua AC</span>
+              <span class="badge badge-green">Na tomada</span>
             </div>
             <p style="font-size:12.5px; color:var(--text-secondary); margin-top:4px; line-height:1.4;">
-              ${escapeHtml(bat.message || "Dispositivo conectado permanentemente à rede elétrica via fonte. Desgaste químico de bateria: 0% (Inexistente).")}
+              ${escapeHtml(bat.message || "Este PC não tem bateria.")}
             </p>
-          </div>
-          <div style="text-align:right;">
-            <div style="font-size:22px; font-weight:800; color:var(--accent-emerald);">100%</div>
-            <div style="font-size:11px; color:var(--text-secondary);">Estabilidade Energética</div>
           </div>
         </div>
       `;
@@ -137,21 +133,23 @@ async function loadBatteryHealth(force = false) {
     }
 
     // Laptop with battery
-    const healthTone = bat.status_tone === 'great' || bat.status_tone === 'ok' ? 'badge-green' : (bat.status_tone === 'warn' ? 'badge-amber' : 'badge-red');
-    const healthColor = bat.status_tone === 'great' || bat.status_tone === 'ok' ? 'var(--accent-emerald)' : (bat.status_tone === 'warn' ? 'var(--accent-amber)' : 'var(--accent-rose)');
+    // Health is null when Windows does not report the battery capacity
+    const hasHealth = bat.health_percent !== null && bat.health_percent !== undefined;
+    const healthTone = !hasHealth ? 'badge-cyan' : bat.status_tone === 'great' || bat.status_tone === 'ok' ? 'badge-green' : (bat.status_tone === 'warn' ? 'badge-amber' : 'badge-red');
+    const healthColor = !hasHealth ? 'var(--text-secondary)' : bat.status_tone === 'great' || bat.status_tone === 'ok' ? 'var(--accent-emerald)' : (bat.status_tone === 'warn' ? 'var(--accent-amber)' : 'var(--accent-rose)');
 
     container.innerHTML = `
       <div style="display:grid; grid-template-columns: 240px 1fr; gap:20px; align-items:center; padding:16px; background:var(--paper); border:1px solid var(--border-color); border-radius:12px;">
         <div style="text-align:center; padding:12px; background:var(--sunken); border-radius:10px; border:1px solid var(--line);">
           <div style="font-size:11.5px; font-weight:700; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.5px;">Saúde da Bateria</div>
           <div style="font-size:38px; font-weight:800; color:${healthColor}; margin:4px 0; font-variant-numeric:tabular-nums;">
-            ${bat.health_percent}%
+            ${hasHealth ? `${bat.health_percent}%` : "--"}
           </div>
           <div class="progress-bar" style="height:7px; margin:8px 0;">
-            <div class="progress-fill" style="width:${bat.health_percent}%; background:${healthColor};"></div>
+            <div class="progress-fill" style="width:${bat.health_percent || 0}%; background:${healthColor};"></div>
           </div>
           <div style="font-size:12px; color:var(--text-secondary);">
-            Desgaste acumulado: <strong style="color:var(--text-primary);">${bat.wear_percent}%</strong>
+            Desgaste acumulado: <strong style="color:var(--text-primary);">${hasHealth ? `${bat.wear_percent}%` : "--"}</strong>
           </div>
         </div>
 

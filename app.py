@@ -574,6 +574,7 @@ def api_elevate():
                 params = f'"{script_path}"'
                 res = ctypes.windll.shell32.ShellExecuteW(None, "runas", target_py, params, str(BASE_DIR), 1)
         if int(res) > 32:
+            shutdown_runtime()  # gives back the power plan and priorities before leaving
             threading.Timer(0.8, lambda: os._exit(0)).start()
             return {"success": True, "message": "Reiniciando como Administrador..."}
         return {"success": False, "message": "Elevação cancelada pelo usuário."}
@@ -647,9 +648,7 @@ def api_game_select_process(req: Dict[str, Any]):
     title = req.get("name")
     if not pid:
         return {"success": False, "error": "PID inválido"}
-    res = booster.boost_process(pid, title)
-    optimize_game_session(pid)
-    return res
+    return optimize_game_session(pid, title)
 
 
 @app.get("/api/game-monitor/tweaks")

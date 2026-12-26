@@ -49,8 +49,8 @@ def get_battery_report(force_refresh: bool = False) -> Dict[str, Any]:
             "message": "Computador Desktop (Alimentação Direta via Fonte AC) — Nenhuma bateria instalada.",
             "design_capacity_mwh": None,
             "full_charge_capacity_mwh": None,
-            "wear_percent": 0.0,
-            "health_percent": 100.0,
+            "wear_percent": None,
+            "health_percent": None,
             "cycle_count": None,
             "status_label": "Alimentação AC Direta",
             "status_tone": "ok",
@@ -148,14 +148,17 @@ def get_battery_report(force_refresh: bool = False) -> Dict[str, Any]:
             pass
 
     # Wear & Health Calculations
-    wear_percent = 0.0
-    health_percent = 100.0
+    wear_percent = None
+    health_percent = None
     if design_mwh and full_mwh and design_mwh > 0:
         health_percent = round(min(100.0, (full_mwh / design_mwh) * 100.0), 1)
         wear_percent = round(max(0.0, 100.0 - health_percent), 1)
 
     # Health evaluation
-    if wear_percent < 12.0:
+    if wear_percent is None:
+        status_label = "O Windows não informou a capacidade da bateria"
+        status_tone = "unknown"
+    elif wear_percent < 12.0:
         status_label = "Excelente (Bateria com capacidade quase de fábrica)"
         status_tone = "great"
     elif wear_percent < 25.0:

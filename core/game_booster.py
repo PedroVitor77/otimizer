@@ -193,7 +193,6 @@ KNOWN_GAMES: Dict[str, str] = {
     "uncharted.exe": "Uncharted: Legacy of Thieves",
     # RPG, Action & Fighting
     "witcher3.exe": "The Witcher 3: Wild Hunt",
-    "redprelauncher.exe": "The Witcher 3 Launcher",
     "onimushawots.exe": "Onimusha: Warlords",
     "nba2k25.exe": "NBA 2K25",
     "nba2k26.exe": "NBA 2K26",
@@ -236,10 +235,48 @@ LAUNCHER_IGNORE: Set[str] = {
     "overwolfhelper64.exe",
     "unitycrashhandler64.exe",
     "unitycrashhandler32.exe",
+    "upc.exe",
+    "uplaywebcore.exe",
+    "ubisoftconnect.exe",
+    "iracingui.exe",
+    "iracingping.exe",
+    "mysleep.exe",
+    "stopit.exe",
     "pulsepc.exe",
     "python.exe",
     "pythonw.exe",
 }
+
+# Launchers, anti-cheat, updaters and other helpers that ship next to the games
+_HELPER_WORDS = (
+    "crash", "helper", "updat", "report", "service", "install", "launcher",
+    "anticheat", "localserver", "protected_game", "redist", "setup",
+)
+
+# Folders that belong to the store itself, not to a game installed by it
+_LAUNCHER_DIRS = (
+    "\\riot client\\", "\\epic games\\launcher\\", "\\ubisoft game launcher\\",
+    "\\ubisoft connect\\", "\\ea desktop\\", "\\gog galaxy\\", "\\battle.net\\",
+)
+
+# Executables named by the user in custom_games.json: always accepted
+_custom_exes: Set[str] = set()
+
+
+def _is_not_a_game(pname: str, pexe: str = "") -> bool:
+    """True for launchers and helpers, by executable name or by the folder they live in."""
+    if pname in _custom_exes:
+        return False
+    if pname in LAUNCHER_IGNORE or any(w in pname for w in _HELPER_WORDS):
+        return True
+    if pexe[1:].startswith(":\\windows\\"):
+        return True
+    for folder in _LAUNCHER_DIRS:
+        _, found, rest = pexe.partition(folder)
+        # Ubisoft and GOG keep the games in a "games" folder inside their own
+        if found and not rest.startswith("games\\"):
+            return True
+    return False
 
 # Non-critical applications to throttle (lower priority) while a game is running
 BACKGROUND_APPS_TO_THROTTLE: Set[str] = {
@@ -379,6 +416,8 @@ def discover_installed_games() -> Dict[str, str]:
 
     # Standard drive roots + optional user-configured folders from custom_games.json
     custom_cfg = _load_custom_games_config()
+    _custom_exes.clear()
+    _custom_exes.update(custom_cfg["games"])
     for custom_dir in custom_cfg["folders"]:
         if os.path.isdir(custom_dir):
             lib_roots.add(custom_dir)
@@ -439,7 +478,7 @@ def discover_installed_games() -> Dict[str, str]:
                     if not os.path.isdir(sub):
                         continue
                     folder_low = entry.lower()
-                    if folder_low in ["steamworks shared", "steam controller configs", "bin", "libs", "backup-steam-userdata", "resources"]:
+                    if folder_low in ["steamworks shared", "steam controller configs", "bin", "libs", "backup-steam-userdata", "resources", "riot client", "launcher"]:
                         continue
 
                     found_exes = []
@@ -462,11 +501,13 @@ def discover_installed_games() -> Dict[str, str]:
 
                     for exe_file, title in found_exes:
                         low_exe = exe_file.lower()
+                        if _is_not_a_game(low_exe):
+                            continue
                         if low_exe in friendly_overrides:
                             games[low_exe] = friendly_overrides[low_exe]
                         else:
-                            clean_t = title.replace("_", " ").title()
-                            games[low_exe] = clean_t
+                            clean_t = title.replace("_", " ").strip()
+                            games[low_exe] = clean_t.capitalize() if clean_t.islower() else clean_t
             except Exception:
                 pass
 
@@ -482,7 +523,8 @@ class GameBooster:
         self._thread: Optional[threading.Thread] = None
 
         self.active_game: Optional[Dict[str, Any]] = None
-        self.original_power_plan: Optional[str] = None
+        self.original_power_plan: Optional[str] = None  # set only while the boost plan is on
+        self.boost_power_plan: Optional[str] = None
         self.throttled_pids: Dict[int, int] = {}  # pid -> original_priority
         self.last_session: Optional[Dict[str, Any]] = None
         self._last_catalog_refresh: float = 0.0
@@ -505,7 +547,11 @@ class GameBooster:
         try:
             DATA_DIR.mkdir(parents=True, exist_ok=True)
             with open(BOOSTER_CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump({"enabled": self.enabled, "pending_power_plan": self.original_power_plan}, f, indent=2)
+                json.dump({
+                    "enabled": self.enabled,
+                    "pending_power_plan": self.original_power_plan,
+                    "boost_power_plan": self.boost_power_plan,
+                }, f, indent=2)
         except Exception:
             pass
 
@@ -513,13 +559,44 @@ class GameBooster:
         """If PulsePC was closed or crashed during a boost, put the user's power plan back."""
         try:
             with open(BOOSTER_CONFIG_FILE, "r", encoding="utf-8") as f:
-                pending = json.load(f).get("pending_power_plan")
+                cfg = json.load(f)
         except Exception:
             return
-        if pending:
-            _set_active_power_plan(pending)
+        if cfg.get("pending_power_plan"):
+            self.original_power_plan = cfg["pending_power_plan"]
+            self.boost_power_plan = cfg.get("boost_power_plan")
+            self._restore_power_plan()
+
+    def _restore_power_plan(self) -> None:
+        """Put the user's plan back. A plan the user picked by hand during the game is kept, and if
+        Windows refuses the change, the original stays saved to be tried again."""
+        if not self.original_power_plan:
+            return
+        active = _get_active_power_plan()
+        changed_by_user = bool(active and self.boost_power_plan and active != self.boost_power_plan)
+        if changed_by_user or _set_active_power_plan(self.original_power_plan):
             self.original_power_plan = None
+            self.boost_power_plan = None
             self._save_config()
+
+    def _switch_to_performance_plan(self) -> bool:
+        """Turn the performance plan on, remembering the user's plan first. True when it is on
+        because of this boost."""
+        if self.original_power_plan:
+            self._restore_power_plan()  # an earlier restore failed
+        current = _get_active_power_plan()
+        perf_plan = _find_best_performance_plan()
+        if not current or not perf_plan or current == perf_plan:
+            return False
+        self.original_power_plan = self.original_power_plan or current
+        self.boost_power_plan = perf_plan
+        self._save_config()  # saved before the switch, so a crash in between is still undone
+        if _set_active_power_plan(perf_plan):
+            return True
+        self.original_power_plan = None
+        self.boost_power_plan = None
+        self._save_config()
+        return False
 
     def start(self) -> None:
         """Start the background detector loop if not already running."""
@@ -565,9 +642,11 @@ class GameBooster:
         if not force and (now - self._last_catalog_refresh) < 60.0:
             return
         try:
-            discovered = discover_installed_games()
-            if discovered:
-                KNOWN_GAMES.update(discovered)
+            for exe, title in discover_installed_games().items():
+                if exe in _custom_exes:
+                    KNOWN_GAMES[exe] = title
+                else:
+                    KNOWN_GAMES.setdefault(exe, title)
             self._last_catalog_refresh = now
         except Exception:
             pass
@@ -579,11 +658,9 @@ class GameBooster:
         for proc in psutil.process_iter(["pid", "name", "exe", "memory_info"]):
             try:
                 pname = (proc.info.get("name") or "").lower()
-                if not pname or pname in LAUNCHER_IGNORE:
-                    continue
-                if any(k in pname for k in ["crash", "helper", "updater", "report", "service", "install", "webhelper"]):
-                    continue
                 pexe = (proc.info.get("exe") or "").lower()
+                if not pname or _is_not_a_game(pname, pexe):
+                    continue
                 if any(s in pexe for s in ["\\windows\\", "\\system32\\", "\\syswow64\\", "\\microsoft\\"]):
                     continue
                 mem_mb = int((proc.info["memory_info"].rss if proc.info.get("memory_info") else 0) / (1024 * 1024))
@@ -610,9 +687,7 @@ class GameBooster:
     ) -> Optional[Dict[str, Any]]:
         """Check whether a single process matches KNOWN_GAMES or game heuristics."""
         pname = (real_name or "").lower()
-        if not pname or pname in LAUNCHER_IGNORE:
-            return None
-        if any(k in pname for k in ["crash", "helper", "updater", "report", "service", "install", "webhelper"]):
+        if not pname or _is_not_a_game(pname, (pexe or "").lower()):
             return None
 
         if pname in ("javaw.exe", "java.exe"):
@@ -686,65 +761,32 @@ class GameBooster:
             except Exception:
                 pass
 
-        candidates = []
+        by_folder = None
         for proc in psutil.process_iter(["pid", "name", "exe"]):
             try:
-                pname = (proc.info.get("name") or "").lower()
-                if not pname or pname in LAUNCHER_IGNORE:
-                    continue
-                if any(k in pname for k in ["crash", "helper", "updater", "report", "service", "install", "webhelper"]):
-                    continue
-
-                pid = proc.info["pid"]
+                name = proc.info.get("name") or ""
                 pexe = (proc.info.get("exe") or "").lower()
                 if not pexe:
                     try:
-                        cmd = " ".join(proc.cmdline()).lower()
-                        for part in cmd.split():
+                        for part in " ".join(proc.cmdline()).lower().split():
                             if part.endswith(".exe") and ("\\" in part or "/" in part):
                                 pexe = part.strip('"\'')
                                 break
                     except Exception:
                         pass
-
-                if pname in ("javaw.exe", "java.exe"):
-                    try:
-                        if "minecraft" in " ".join(proc.cmdline()).lower():
-                            return {
-                                "pid": pid,
-                                "name": "Minecraft (Java Edition)",
-                                "exe_name": proc.info["name"],
-                                "exe_path": proc.info.get("exe") or "",
-                            }
-                    except Exception:
-                        pass
+                matched = self._match_process_as_game(
+                    proc.info["pid"], name, pexe, cmdline_loader=lambda p=proc: " ".join(p.cmdline())
+                )
+                if not matched:
                     continue
-
-                # Pass 1: Direct match in KNOWN_GAMES
-                if pname in KNOWN_GAMES:
-                    return {
-                        "pid": pid,
-                        "name": KNOWN_GAMES[pname],
-                        "exe_name": proc.info["name"],
-                        "exe_path": proc.info.get("exe") or "",
-                    }
-
-                candidates.append((pid, pname, proc.info["name"], pexe))
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                continue
-            except Exception:
-                continue
-
-        # Pass 2: Heuristics
-        for pid, _pname, real_name, pexe in candidates:
-            try:
-                matched = self._match_process_as_game(pid, real_name, pexe)
-                if matched:
+                # Pass 1: known executable. Pass 2: the first one that only looks like a game.
+                if name.lower() in KNOWN_GAMES or name.lower() in ("javaw.exe", "java.exe"):
                     return matched
+                by_folder = by_folder or matched
             except Exception:
                 continue
 
-        return None
+        return by_folder
 
     def boost_process(self, pid: int, custom_title: Optional[str] = None) -> Dict[str, Any]:
         """Manually trigger Turbo Game Mode for a specific PID."""
@@ -757,35 +799,44 @@ class GameBooster:
                     "pid": pid,
                     "name": game_title,
                     "exe_name": pname,
-                    "exe_path": proc.exe() if hasattr(proc, "exe") else "",
+                    "exe_path": "",
                 }
-                self._activate_boost(game_info)
-                return {"success": True, "game": game_info}
+                try:
+                    game_info["exe_path"] = proc.exe()
+                except Exception:
+                    pass
+                self._activate_boost(game_info, manual=True)
+                return {"success": True, "game": self.active_game}
+            except psutil.NoSuchProcess:
+                return {"success": False, "error": "Esse programa já foi fechado."}
             except Exception as e:
                 return {"success": False, "error": str(e)}
 
-    def _activate_boost(self, game_info: Dict[str, Any]) -> None:
+    def _activate_boost(self, game_info: Dict[str, Any], manual: bool = False) -> None:
         """Apply Turbo settings for the identified game."""
+        if self.active_game:
+            # Undo the previous boost first, or its settings would be taken for the user's own.
+            self._deactivate_boost()
+
         pid = game_info["pid"]
         game_title = game_info["name"]
 
         # 1. Elevate Game Priority
         elevated = False
+        original_priority = None
+        created = None
         try:
             p = psutil.Process(pid)
-            p.nice(psutil.HIGH_PRIORITY_CLASS)
-            elevated = True
+            created = p.create_time()
+            original_priority = p.nice()
+            if original_priority != psutil.REALTIME_PRIORITY_CLASS:
+                p.nice(psutil.HIGH_PRIORITY_CLASS)
+            elevated = p.nice() in (psutil.HIGH_PRIORITY_CLASS, psutil.REALTIME_PRIORITY_CLASS)
         except Exception:
             pass
 
         # 2. Switch Windows Power Plan to High Performance
-        self.original_power_plan = _get_active_power_plan()
-        perf_plan = _find_best_performance_plan()
-        switched_power = False
-        if perf_plan and perf_plan != self.original_power_plan:
-            switched_power = _set_active_power_plan(perf_plan)
-            if switched_power:
-                self._save_config()  # remembers original_power_plan until the boost ends
+        switched_power = self._switch_to_performance_plan()
 
         # 3. Throttle background browser and updater processes
         self.throttled_pids.clear()
@@ -799,6 +850,8 @@ class GameBooster:
                 if pname in BACKGROUND_APPS_TO_THROTTLE:
                     target_proc = psutil.Process(p_pid)
                     old_pri = target_proc.nice()
+                    if old_pri in (psutil.BELOW_NORMAL_PRIORITY_CLASS, psutil.IDLE_PRIORITY_CLASS):
+                        continue
                     target_proc.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
                     self.throttled_pids[p_pid] = old_pri
                     throttled_names.append(proc.info["name"])
@@ -807,7 +860,6 @@ class GameBooster:
 
         # The standby list is NOT purged automatically: emptying it forces the game to re-read its
         # files from disk. The manual "Purga de RAM" button is still available.
-        ram_res: Dict[str, Any] = {}
 
         started_at = time.strftime("%H:%M:%S")
         self.active_game = {
@@ -818,7 +870,8 @@ class GameBooster:
             "started_at": started_at,
             "elevated_priority": elevated,
             "switched_power": switched_power,
-            "ram_freed_mb": ram_res.get("freed_mb", 0),
+            "original_priority": original_priority,
+            "created": created,
             "throttled_apps": list(set(throttled_names)),
         }
 
@@ -827,11 +880,11 @@ class GameBooster:
             action_type="game_booster",
             title=f"Game Booster: {game_title}",
             details=(
-                f"Modo Turbo ativado automaticamente. "
-                f"Prioridade Alta: {'Sim' if elevated else 'Normal'} | "
+                f"Modo Turbo ativado {'por você' if manual else 'automaticamente'}. "
+                f"Prioridade alta: {'sim' if elevated else 'não (o Windows recusou)'} | "
+                f"Plano de energia: {'alto desempenho' if switched_power else 'mantido'} | "
                 f"Apps em 2º plano desacelerados: {len(self.throttled_pids)}"
             ),
-            ram_freed_mb=ram_res.get("freed_mb", 0),
         )
 
     def _deactivate_boost(self) -> None:
@@ -842,10 +895,15 @@ class GameBooster:
         game_title = self.active_game.get("name", "Jogo")
 
         # 1. Restore Windows Power Plan
-        if self.original_power_plan:
-            _set_active_power_plan(self.original_power_plan)
-            self.original_power_plan = None
-            self._save_config()
+        self._restore_power_plan()
+
+        # The game may still be open (booster turned off, or PulsePC closing)
+        original_priority = self.active_game.get("original_priority")
+        if original_priority and self._game_is_running():
+            try:
+                psutil.Process(self.active_game["pid"]).nice(original_priority)
+            except Exception:
+                pass
 
         # 2. Restore throttled processes
         restored_count = 0
@@ -868,27 +926,34 @@ class GameBooster:
 
         self.active_game = None
 
+    def _game_is_running(self) -> bool:
+        """True while the boosted process exists. Games with anti-cheat deny access to their
+        process: that means it is running, not that it closed."""
+        pid = (self.active_game or {}).get("pid")
+        if not pid or not psutil.pid_exists(pid):
+            return False
+        created = self.active_game.get("created")
+        if created is None:
+            return True
+        try:
+            return psutil.Process(pid).create_time() == created
+        except psutil.NoSuchProcess:
+            return False
+        except Exception:
+            return True
+
     def _detector_loop(self) -> None:
         """Lightweight background loop running every 2.5 - 3.0 seconds."""
         while self.running:
             try:
                 time.sleep(3.0)
-                if not self.enabled:
-                    continue
-
                 with self.lock:
-                    # If we currently have an active game, verify it is still alive
+                    # A boost started by hand must also end when auto-detection is off
                     if self.active_game:
-                        active_pid = self.active_game.get("pid")
-                        if active_pid is None or not psutil.pid_exists(active_pid):
+                        if not self._game_is_running():
                             self._deactivate_boost()
-                        else:
-                            try:
-                                proc = psutil.Process(active_pid)
-                                if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
-                                    self._deactivate_boost()
-                            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                                self._deactivate_boost()
+                        continue
+                    if not self.enabled:
                         continue
 
                     # If no active game, scan for one

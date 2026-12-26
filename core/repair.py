@@ -20,7 +20,12 @@ def create_restore_point(description: str = "PulsePC Otimizador - Ponto de Segur
     safe_desc = _SAFE_RP_DESC_RE.sub("", str(description or "")).strip()[:60] or "PulsePC Ponto de Restauracao"
     ps_cmd = (
         "Enable-ComputerRestore -Drive 'C:\\' -ErrorAction SilentlyContinue; "
-        "Checkpoint-Computer -Description $env:PULSEPC_RP_DESC -RestorePointType 'MODIFY_SETTINGS'"
+        "$antes = (Get-ComputerRestorePoint | Select-Object -Last 1).SequenceNumber; "
+        "Checkpoint-Computer -Description $env:PULSEPC_RP_DESC -RestorePointType 'MODIFY_SETTINGS' "
+        "-ErrorAction Stop -WarningAction SilentlyContinue; "
+        # Windows skips a second point within 24 h with a mere warning: check that a new one exists
+        "$depois = (Get-ComputerRestorePoint | Select-Object -Last 1).SequenceNumber; "
+        "if ($depois -and $depois -ne $antes) { 'PULSEPC_RP_CREATED' } else { 'PULSEPC_RP_SKIPPED' }"
     )
     run_env = dict(os.environ)
     run_env["PULSEPC_RP_DESC"] = safe_desc
@@ -31,11 +36,11 @@ def create_restore_point(description: str = "PulsePC Otimizador - Ponto de Segur
             text=True,
             encoding="oem",
             errors="replace",
-            timeout=45,
+            timeout=120,
             env=run_env,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
-        if res.returncode == 0:
+        if res.returncode == 0 and "PULSEPC_RP_CREATED" in (res.stdout or ""):
             record_action(
                 action_type="restore_point",
                 title="Ponto de Restauração Criado",
@@ -43,7 +48,12 @@ def create_restore_point(description: str = "PulsePC Otimizador - Ponto de Segur
             )
             return {
                 "success": True,
-                "message": f"Ponto de restauração '{safe_desc}' solicitado com sucesso ao Windows!",
+                "message": f"Ponto de restauração '{safe_desc}' criado.",
+            }
+        if "PULSEPC_RP_SKIPPED" in (res.stdout or ""):
+            return {
+                "success": False,
+                "message": "O Windows não criou um ponto novo: ele permite apenas um a cada 24 horas, e já existe um recente.",
             }
         err_out = (res.stderr or res.stdout or "").strip()
         if "1058" in err_out or "disabled" in err_out.lower():

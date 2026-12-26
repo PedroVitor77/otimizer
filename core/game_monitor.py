@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
+import json
 import os
 from pathlib import Path
 import re
@@ -7,6 +9,7 @@ import subprocess
 import threading
 import time
 from typing import Any, Dict, List, Optional
+import urllib.request
 import winreg
 
 import psutil
@@ -21,16 +24,7 @@ except Exception:
 from core.fps_capture import capture as fps_capture
 from core.game_booster import KNOWN_GAMES, booster
 from core.health import get_realtime_metrics, is_admin
-from core.history import record_action
-from core.optimizer import purge_standby_list
-
-# Global cache for ping measurements to prevent lag
-_ping_cache: Dict[str, Any] = {
-    "riot_br": None,
-    "valve_br": None,
-    "cloudflare": None,
-    "last_check": 0,
-}
+from core.optimizer import optimize_ram
 
 # WinForms Floating HUD instance
 _hud_form = None
@@ -46,36 +40,130 @@ _hud_snapshot_text = "🎮 PulsePC HUD  |  ⚡ Standby  |  🔥 GPU: --  |  ⚡ 
 _hud_bg_thread: Optional[threading.Thread] = None
 
 
-def measure_game_ping(force: bool = False) -> Dict[str, Optional[int]]:
-    """Measure the real TCP connection time to Riot's and Steam's websites and Cloudflare DNS
-    (cached for 10s). A host that does not answer is reported as None, never as a made-up value."""
-    global _ping_cache
-    now = time.time()
-    if not force and (now - _ping_cache["last_check"]) < 10.0:
-        return {
-            "riot_br": _ping_cache["riot_br"],
-            "valve_br": _ping_cache["valve_br"],
-            "cloudflare": _ping_cache["cloudflare"],
-        }
+# ================= PING =================
+# Websites answer from a nearby cache (CDN), so their ping says nothing about the match. These are
+# measured instead: the Valve relays that carry CS2 matches, and the Amazon data center in São Paulo,
+# where many games host their Brazilian servers.
+_SDR_CONFIG_URL = "https://api.steampowered.com/ISteamApps/GetSDRConfig/v1/?appid=730"
+_AWS_SP_HOST = "dynamodb.sa-east-1.amazonaws.com"
+_PING_TTL_S = 10.0
+_RELAY_RETRY_S = 600.0
 
-    def _tcp_ping(host: str, port: int) -> Optional[int]:
+_ping_lock = threading.Lock()
+_ping_cache: Dict[str, Any] = {"valve_sp": None, "aws_sp": None, "cloudflare": None, "checked": False}
+_ping_last_start = 0.0
+_ping_running = False
+_valve_relays: List[str] = []
+_valve_relays_last_try = 0.0
+
+
+def _icmp_ping(ip: str, timeout_ms: int = 1000) -> Optional[int]:
+    """One ICMP echo through the Windows API: no administrator and no ping.exe window."""
+
+    class _Reply(ctypes.Structure):
+        _fields_ = [
+            ("Address", ctypes.c_uint32), ("Status", ctypes.c_uint32), ("RoundTripTime", ctypes.c_uint32),
+            ("DataSize", ctypes.c_uint16), ("Reserved", ctypes.c_uint16), ("Data", ctypes.c_void_p),
+            ("Options", ctypes.c_byte * 16),
+        ]
+
+    try:
+        api = ctypes.WinDLL("iphlpapi")
+        api.IcmpCreateFile.restype = ctypes.c_void_p
+        api.IcmpCloseHandle.argtypes = [ctypes.c_void_p]
+        api.IcmpSendEcho.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint16,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+        ]
+        handle = api.IcmpCreateFile()
+        if not handle or handle == ctypes.c_void_p(-1).value:
+            return None
+        try:
+            data = b"PulsePC"
+            buf = ctypes.create_string_buffer(ctypes.sizeof(_Reply) + len(data) + 16)
+            addr = int.from_bytes(socket.inet_aton(ip), "little")
+            if not api.IcmpSendEcho(handle, addr, data, len(data), None, buf, len(buf), timeout_ms):
+                return None
+            reply = _Reply.from_buffer(buf)
+            return max(1, int(reply.RoundTripTime)) if reply.Status == 0 else None
+        finally:
+            api.IcmpCloseHandle(handle)
+    except Exception:
+        return None
+
+
+def _tcp_ping(host: str, port: int) -> Optional[int]:
+    """Best of two TCP connections. The name is resolved before, so DNS time is not counted."""
+    try:
+        ip = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+    except OSError:
+        return None
+    best: Optional[float] = None
+    for _ in range(2):
         t0 = time.perf_counter()
         try:
-            with socket.create_connection((host, port), timeout=1.2):
-                return max(1, int(round((time.perf_counter() - t0) * 1000)))
-        except Exception:
-            return None
+            with socket.create_connection((ip, port), timeout=1.2):
+                took = (time.perf_counter() - t0) * 1000
+        except OSError:
+            continue
+        best = took if best is None else min(best, took)
+    return max(1, int(round(best))) if best is not None else None
 
-    riot = _tcp_ping("br.leagueoflegends.com", 443)
-    valve = _tcp_ping("store.steampowered.com", 443)
-    cf = _tcp_ping("1.1.1.1", 53)
 
-    _ping_cache["riot_br"] = riot
-    _ping_cache["valve_br"] = valve
-    _ping_cache["cloudflare"] = cf
-    _ping_cache["last_check"] = now
+def _valve_sp_relays() -> List[str]:
+    """Addresses of Valve's São Paulo relays, from the public list the games themselves use."""
+    global _valve_relays, _valve_relays_last_try
+    now = time.monotonic()
+    if _valve_relays or (_valve_relays_last_try and now - _valve_relays_last_try < _RELAY_RETRY_S):
+        return _valve_relays
+    _valve_relays_last_try = now
+    try:
+        with urllib.request.urlopen(_SDR_CONFIG_URL, timeout=5) as resp:
+            pops = json.load(resp).get("pops", {})
+        _valve_relays = [r["ipv4"] for r in pops.get("gru", {}).get("relays", []) if r.get("ipv4")]
+    except Exception:
+        pass
+    return _valve_relays
 
-    return {"riot_br": riot, "valve_br": valve, "cloudflare": cf}
+
+def _ping_valve_sp() -> Optional[int]:
+    for ip in _valve_sp_relays()[:3]:
+        ms = _icmp_ping(ip)
+        if ms is not None:
+            return ms
+    return None
+
+
+def _refresh_pings() -> None:
+    global _ping_running
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            jobs = {
+                "valve_sp": pool.submit(_ping_valve_sp),
+                "aws_sp": pool.submit(_tcp_ping, _AWS_SP_HOST, 443),
+                "cloudflare": pool.submit(_tcp_ping, "1.1.1.1", 443),
+            }
+            result = {name: job.result() for name, job in jobs.items()}
+        with _ping_lock:
+            _ping_cache.update(result, checked=True)
+    finally:
+        _ping_running = False
+
+
+def measure_game_ping() -> Dict[str, Any]:
+    """Last measured latencies, refreshed in the background every 10 s so telemetry never waits.
+    None means no answer, and "checked" is False until the first measurement ends."""
+    global _ping_last_start, _ping_running
+    with _ping_lock:
+        now = time.monotonic()
+        if not _ping_running and (not _ping_last_start or now - _ping_last_start >= _PING_TTL_S):
+            _ping_running = True
+            _ping_last_start = now
+            threading.Thread(target=_refresh_pings, daemon=True, name="PingWorker").start()
+        data = dict(_ping_cache)
+    # The number on display is the one to São Paulo, never the lowest of the three
+    data["main"] = data["valve_sp"] if data["valve_sp"] is not None else data["aws_sp"]
+    return data
 
 
 def _game_fps_fields(pid: int) -> Dict[str, Any]:
@@ -84,17 +172,33 @@ def _game_fps_fields(pid: int) -> Dict[str, Any]:
     return fps_capture.snapshot()
 
 
+_usage_lock = threading.Lock()
+_usage: Dict[str, Any] = {"proc": None, "last_read": 0.0, "cpu": None}
+
+
 def _process_usage(pid: int) -> Dict[str, Any]:
-    """Real CPU % (of the whole machine) and RAM of a process, or None when it cannot be read."""
-    try:
-        proc = psutil.Process(pid)
-        cores = psutil.cpu_count(logical=True) or 1
-        return {
-            "game_cpu_percent": round(proc.cpu_percent() / cores, 1),
-            "game_ram_mb": int(proc.memory_info().rss / (1024 * 1024)),
-        }
-    except Exception:
-        return {"game_cpu_percent": None, "game_ram_mb": None}
+    """Real CPU % (of the whole machine) and RAM of a process, or None when it cannot be read.
+
+    psutil measures CPU between two calls on the same object, so the object is kept: a new one
+    every time always answers 0%."""
+    with _usage_lock:
+        try:
+            proc = _usage["proc"]
+            now = time.monotonic()
+            if proc is None or proc.pid != pid or not proc.is_running():
+                proc = psutil.Process(pid)
+                proc.cpu_percent()  # starts the count; the first value comes on the next call
+                _usage.update(proc=proc, last_read=now, cpu=None)
+            elif now - _usage["last_read"] >= 0.5:  # the HUD and the tab read at the same time
+                _usage["cpu"] = round(proc.cpu_percent() / (psutil.cpu_count(logical=True) or 1), 1)
+                _usage["last_read"] = now
+            return {
+                "game_cpu_percent": _usage["cpu"],
+                "game_ram_mb": int(proc.memory_info().rss / (1024 * 1024)),
+            }
+        except Exception:
+            _usage.update(proc=None, cpu=None)
+            return {"game_cpu_percent": None, "game_ram_mb": None}
 
 
 def get_gamer_telemetry() -> Dict[str, Any]:
@@ -105,15 +209,15 @@ def get_gamer_telemetry() -> Dict[str, Any]:
     mem_info = rt.get("ram", {})
     gpu_info = rt.get("gpu", {})
 
-    gpu_load = float(gpu_info.get("load") if gpu_info.get("load") is not None else (gpu_info.get("load_percent") or 0))
-    gpu_temp = gpu_info.get("temp") or gpu_info.get("temperature_c") or "--"
+    # None means "this PC does not report it", which is different from zero
+    gpu_load = int(gpu_info["load"]) if gpu_info.get("load") is not None else None
+    gpu_temp = gpu_info.get("temp")
     vram_used = int(round(float(gpu_info.get("mem_used_mb") or gpu_info.get("vram_used_mb") or 0)))
     vram_total = int(round(float(gpu_info.get("mem_total_mb") or gpu_info.get("vram_total_mb") or 0)))
     vram_pct = int(round((vram_used / vram_total * 100))) if vram_total > 0 else 0
 
     cpu_load = float(cpu_info.get("percent") or 0)
-    cpu_freq = int(round(float(cpu_info.get("freq_mhz") or cpu_info.get("frequency_mhz") or 0)))
-    cpu_temp = cpu_info.get("temp") or cpu_info.get("temperature_c") or "--"
+    cpu_freq = cpu_info.get("freq_mhz")
 
     ram_used_gb = float(mem_info.get("used_gb", 0) or 0)
     ram_total_gb = float(mem_info.get("total_gb", 0) or 0)
@@ -169,14 +273,14 @@ def get_gamer_telemetry() -> Dict[str, Any]:
         "booster_enabled": booster.enabled,
         "hardware": {
             "gpu_name": gpu_info.get("name") or "Placa de Vídeo",
-            "gpu_load": int(gpu_load),
+            "gpu_load": gpu_load,
             "gpu_temp": gpu_temp,
             "vram_used_mb": vram_used,
             "vram_total_mb": vram_total,
             "vram_percent": vram_pct,
             "cpu_load": int(cpu_load),
             "cpu_freq_mhz": cpu_freq,
-            "cpu_temp": cpu_temp,
+            "board_temp": cpu_info.get("board_temp"),
             "ram_used_gb": ram_used_gb,
             "ram_total_gb": ram_total_gb,
             "ram_percent": ram_pct,
@@ -186,46 +290,43 @@ def get_gamer_telemetry() -> Dict[str, Any]:
     }
 
 
-def optimize_game_session(pid: Optional[int] = None) -> Dict[str, Any]:
-    """Force Turbo Gamer boost on active or chosen game process."""
-    target_pid = pid
-    if not target_pid and booster.active_game:
-        target_pid = booster.active_game.get("pid")
+def optimize_game_session(pid: Optional[int] = None, title: Optional[str] = None) -> Dict[str, Any]:
+    """Turbo for the active or chosen game: priority, power plan and background programs, plus
+    the idle memory of the other programs. Everything is undone when the game closes."""
+    if not pid:
+        detected = booster.active_game or booster.detect_running_game()
+        if not detected:
+            return {"success": False, "message": "Nenhum jogo em execução. Abra o jogo e tente de novo."}
+        pid, title = detected["pid"], detected["name"]
 
-    if not target_pid:
-        # Scan for candidate
-        detected = booster.detect_running_game()
-        if detected:
-            target_pid = detected["pid"]
+    active = booster.active_game
+    if not active or active.get("pid") != pid:
+        res = booster.boost_process(pid, title)
+        if not res.get("success"):
+            return {**res, "message": f"Não foi possível acelerar o jogo: {res.get('error')}"}
+        active = res["game"]
 
-    freed_mb = 0.0
-    elevated = False
+    # The standby list is not emptied here: the game would read its files from disk again.
+    freed_mb = optimize_ram(record_in_history=True, exclude_pids=[pid])["freed_mb"]
 
-    if target_pid:
-        try:
-            p = psutil.Process(target_pid)
-            p.nice(psutil.HIGH_PRIORITY_CLASS)
-            elevated = True
-        except Exception:
-            pass
-
-    # Purge standby RAM list
-    ram_res = purge_standby_list(record_in_history=True)
-    freed_mb = ram_res.get("freed_mb", 0)
-
-    # Record action
-    record_action(
-        action_type="game_booster",
-        title="Otimização Turbo Gamer Aplicada",
-        details=f"Prioridade Alta configurada. {freed_mb:.1f} MB de memória liberados para o jogo.",
-        ram_freed_mb=freed_mb,
-    )
+    done = []
+    if active.get("elevated_priority"):
+        done.append("prioridade alta")
+    if active.get("switched_power"):
+        done.append("plano de alto desempenho")
+    if active.get("throttled_apps"):
+        done.append(f"{len(active['throttled_apps'])} apps em 2º plano desacelerados")
+    done.append(f"{freed_mb:.1f} MB de memória ociosa liberados")
+    message = f"Turbo em {active['name']}: {', '.join(done)}."
+    if not active.get("elevated_priority"):
+        message += " O Windows não deixou mudar a prioridade deste jogo."
 
     return {
         "success": True,
-        "message": f"Turbo Gamer Ativado! Prioridade Alta aplicada e {freed_mb:.1f} MB de memória liberados.",
+        "message": message,
+        "game": active,
         "freed_mb": freed_mb,
-        "elevated": elevated,
+        "elevated": bool(active.get("elevated_priority")),
     }
 
 
@@ -388,14 +489,13 @@ def _format_hud_line(telem: Dict[str, Any]) -> str:
         game_title = game_title[:16] + "..."
     fps = gm.get("fps_current")
     fps_txt = f"{fps} FPS" if fps else "FPS --"
-    gpu_load = hw.get("gpu_load", 0)
-    gpu_temp = hw.get("gpu_temp", "--")
+    gpu_load = f"{hw['gpu_load']}%" if hw.get("gpu_load") is not None else "--"
+    gpu_temp = hw.get("gpu_temp")
     cpu_load = hw.get("cpu_load", 0)
     ram_gb = hw.get("ram_used_gb", 0)
-    pings = [v for v in (pg.get("riot_br"), pg.get("valve_br"), pg.get("cloudflare")) if v]
-    ping_ms = min(pings) if pings else "--"
+    ping_ms = pg.get("main") or "--"
 
-    gpu_str = f"{gpu_temp}°C ({gpu_load}%)" if gpu_temp not in ("--", None) else f"{gpu_load}%"
+    gpu_str = f"{gpu_temp}°C ({gpu_load})" if gpu_temp is not None else gpu_load
     return f"🎮 {game_title}  |  ⚡ {fps_txt}  |  🔥 GPU: {gpu_str}  |  ⚡ CPU: {cpu_load}%  |  🧠 RAM: {ram_gb} GB  |  📶 {ping_ms}ms"
 
 
@@ -520,9 +620,9 @@ def set_mouse_raw_input_1to1(enable: bool) -> bool:
                 winreg.SetValueEx(k, "MouseThreshold1", 0, winreg.REG_SZ, "6")
                 winreg.SetValueEx(k, "MouseThreshold2", 0, winreg.REG_SZ, "10")
 
-        # Notify Windows SystemParametersInfo
+        # The registry is only read at sign-in: this applies the same values right now
         SPI_SETMOUSE = 0x0004
-        ctypes.windll.user32.SystemParametersInfoW(SPI_SETMOUSE, 0, None, 0x01 | 0x02)
-        return True
+        values = (ctypes.c_int * 3)(*((0, 0, 0) if enable else (6, 10, 1)))
+        return bool(ctypes.windll.user32.SystemParametersInfoW(SPI_SETMOUSE, 0, values, 0x01 | 0x02))
     except Exception:
         return False
