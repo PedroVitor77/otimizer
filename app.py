@@ -71,6 +71,7 @@ from core.optimizer import (
     purge_standby_list,
     quick_boost,
     run_ping_test,
+    set_power_plan,
     toggle_windows_tweak,
 )
 from core.game_booster import booster, KNOWN_GAMES
@@ -480,6 +481,20 @@ def api_get_tweaks():
     return {"tweaks": get_windows_tweaks(), "power": get_power_plans()}
 
 
+@app.get("/api/optimizer/power-plans")
+def api_get_power_plans():
+    return get_power_plans()
+
+
+class PowerPlanRequest(BaseModel):
+    guid: str
+
+
+@app.post("/api/optimizer/power-plans")
+def api_set_power_plan(req: PowerPlanRequest):
+    return set_power_plan(req.guid)
+
+
 @app.post("/api/optimizer/tweaks")
 def api_toggle_tweak(req: TweakToggleRequest):
     return toggle_windows_tweak(req.tweak_id, req.enable)
@@ -755,7 +770,7 @@ def _set_win32_icon(window_title: str):
 
 def _window_background() -> str:
     """Same color as the UI background, so the window doesn't flash another color while loading."""
-    return "#070807"
+    return "#080a0c"
 
 
 def main():

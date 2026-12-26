@@ -218,7 +218,7 @@ def optimize_ram(
     if record_in_history:
         record_action(
             action_type="ram_boost",
-            title="Otimização de Memória RAM",
+            title="Memória liberada",
             details=f"Liberados {freed_mb} MB de RAM ({pct_before:.1f}% → {pct_after:.1f}%) em {trimmed_count} processos",
             ram_freed_mb=freed_mb,
         )
@@ -274,7 +274,7 @@ def optimize_network(record_in_history: bool = True) -> Dict[str, Any]:
         cf = pings.get("cloudflare_ms")
         record_action(
             action_type="network",
-            title="Otimização de Rede e DNS",
+            title="Rede e cache DNS",
             details=(
                 f"{'Cache DNS limpo' if dns_flushed else 'O cache DNS não pôde ser limpo'}. "
                 f"Latência até a Cloudflare: {f'{cf} ms' if cf is not None else 'sem resposta'}"
@@ -358,6 +358,24 @@ def get_power_plans() -> Dict[str, Any]:
     return {"active_guid": active_guid, "plans": plans}
 
 
+def set_power_plan(guid: str) -> Dict[str, Any]:
+    """Switch to one of the plans Windows lists. Anything else is refused."""
+    from core.game_booster import _set_active_power_plan
+
+    names = {p["guid"]: p["name"] for p in get_power_plans()["plans"]}
+    guid = str(guid).strip().lower()
+    if guid not in names:
+        return {"success": False, "message": "Este plano de energia não existe neste PC.", **get_power_plans()}
+    _set_active_power_plan(guid)
+    after = get_power_plans()
+    ok = after["active_guid"] == guid
+    return {
+        "success": ok,
+        "message": f"Plano de energia: {names[guid]}." if ok else "O Windows não aceitou a troca do plano de energia.",
+        **after,
+    }
+
+
 def activate_turbo_mode() -> Dict[str, Any]:
     from core.game_booster import _find_best_performance_plan, _get_active_power_plan, _set_active_power_plan
 
@@ -398,7 +416,7 @@ def activate_turbo_mode() -> Dict[str, Any]:
 
     record_action(
         action_type="turbo",
-        title="Modo Turbo Ativado",
+        title="Modo turbo ativado",
         details=f"{f'Plano {plan_label} ativo' if plan_label else 'O plano de energia não mudou'} + {ram_res['freed_mb']} MB de RAM liberados + {len(throttled_procs)} processos em 2º plano contidos",
         ram_freed_mb=ram_res["freed_mb"],
     )
@@ -413,14 +431,14 @@ def activate_turbo_mode() -> Dict[str, Any]:
 
 
 def quick_boost() -> Dict[str, Any]:
-    """1-Click Super Boost from the main Dashboard: RAM + Safe Temps + DNS."""
+    """Quick maintenance from the home screen: RAM + Safe Temps + DNS."""
     ram_res = optimize_ram(record_in_history=False)
     clean_res = clean_junk(["user_temp", "win_temp", "thumbnails"], record_in_history=False)
     net_res = optimize_network(record_in_history=False)
 
     record_action(
         action_type="quick_boost",
-        title="Super Boost em 1 Clique",
+        title="Manutenção rápida",
         details=(
             f"RAM liberada: {ram_res['freed_mb']} MB | "
             f"Lixo removido: {clean_res['formatted_freed']} ({clean_res['files_removed']} arquivos) | "
@@ -506,36 +524,36 @@ def get_windows_tweaks() -> List[Dict[str, Any]]:
     return [
         {
             "id": "disable_game_dvr",
-            "title": "Desativar Gravação em 2º Plano (Xbox Game DVR)",
-            "description": "Impede que o Windows grave a tela continuamente em segundo plano, liberando GPU/CPU e reduzindo travamentos.",
+            "title": "Parar a gravação de jogos em segundo plano",
+            "description": "O Xbox Game Bar deixa de gravar a tela o tempo todo. Gravar pelo OBS ou pela placa de vídeo continua funcionando.",
             "optimized": dvr_enabled == 0,
             "requires_admin": False,
         },
         {
             "id": "fast_menus",
-            "title": "Resposta Instantânea de Menus e Janelas",
-            "description": "Reduz o atraso de abertura de menus do Windows (MenuShowDelay) de 400ms para 20ms.",
+            "title": "Abrir menus sem espera",
+            "description": "A espera antes de um menu abrir cai de 400 para 20 ms.",
             "optimized": menu_delay.strip() in ("0", "10", "20"),
             "requires_admin": False,
         },
         {
             "id": "disable_transparency",
-            "title": "Desativar Efeitos Pesados de Transparência (Acrílico/Mica)",
-            "description": "Desativa o desfoque transparente da barra de tarefas e janelas para economizar memória de vídeo e GPU.",
+            "title": "Tirar a transparência das janelas",
+            "description": "A barra de tarefas e as janelas ficam com fundo sólido, o que alivia placas de vídeo fracas.",
             "optimized": transparency == 0,
             "requires_admin": False,
         },
         {
             "id": "visual_fx_perf",
-            "title": "Priorizar Desempenho nos Efeitos Visuais do Explorer",
-            "description": "Ajusta a preferência de efeitos visuais do Windows Explorer para priorizar performance.",
+            "title": "Reduzir os efeitos visuais do Windows",
+            "description": "Menos animações e sombras, dando preferência à velocidade.",
             "optimized": vfx == 2,
             "requires_admin": False,
         },
         {
             "id": "disable_suggestions",
-            "title": "Desativar Sugestões, Dicas e Anúncios em Segundo Plano",
-            "description": "Desativa notificações promocionais e sugestões de apps no Menu Iniciar do Windows.",
+            "title": "Parar sugestões e anúncios do Windows",
+            "description": "Some com as sugestões de aplicativos no menu Iniciar.",
             "optimized": ads_enabled == 0,
             "requires_admin": False,
         },

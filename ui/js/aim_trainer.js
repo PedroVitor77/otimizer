@@ -44,7 +44,7 @@ const AIM_MODES = {
   },
 };
 
-const AIM_RANK_NAMES = ["Sem Classificação", "Iniciante", "Habilidoso", "Perito", "Mestre"];
+const AIM_RANK_NAMES = ["Sem classificação", "Iniciante", "Habilidoso", "Perito", "Mestre"];
 const AIM_SIZE_RADIUS = { small: 18, medium: 28, large: 38 };
 
 let aimActive = false;
@@ -142,7 +142,7 @@ function computeAimRank(mode, score, durationSec) {
   if (normScore >= r3) return { tier: 3, name: "Perito", cls: "badge-green" };
   if (normScore >= r2) return { tier: 2, name: "Habilidoso", cls: "badge-cyan" };
   if (normScore >= r1) return { tier: 1, name: "Iniciante", cls: "badge-amber" };
-  return { tier: 0, name: "Sem Classificação", cls: "badge-cyan" };
+  return { tier: 0, name: "Sem classificação", cls: "badge-cyan" };
 }
 
 function loadAimPrefs() {
@@ -259,13 +259,26 @@ function playAimSound(kind) {
 }
 
 // ---------------- LIFECYCLE ----------------
+let aimPrefsLoaded = false;
+function ensureAimPrefs() {
+  if (aimPrefsLoaded) return;
+  aimPrefsLoaded = true;
+  loadAimPrefs();
+}
+
+function onSensitivityEnter() {
+  ensureAimPrefs();
+  syncAimPrefsUi();
+  recalcEdpiConverter();
+}
+
 function onAimTrainerEnter() {
   aimActive = true;
   if (!aimInitialized) {
     aimInitialized = true;
-    loadAimPrefs();
     bindAimCanvas();
   }
+  ensureAimPrefs();
   syncAimPrefsUi();
   updateAimSettingsVisibility();
   resetAimTrainer();
@@ -343,7 +356,7 @@ function bindAimCanvas() {
   document.addEventListener("fullscreenchange", () => {
     const btn = document.getElementById("btn-aim-fullscreen");
     const isFs = document.fullscreenElement && document.fullscreenElement.id === "aim-arena-shell";
-    if (btn) btn.textContent = isFs ? "✕ Sair tela cheia" : "⛶ Tela cheia";
+    if (btn) btn.textContent = isFs ? "Sair da tela cheia" : "Tela cheia";
     if (aimActive && aimState.phase === "idle") {
       setTimeout(() => spawnInitialAimTargets(), 60);
     }
@@ -754,7 +767,7 @@ function handleAimShot(x, y, w, h) {
     aimState.shots.push({ nx: x / w, ny: y / h, hit: false });
     if (m === "survival") {
       aimState.lives -= 1;
-      addAimEffect(x, y, "-1 ❤️", "#f25f5c", false);
+      addAimEffect(x, y, "-1 vida", "#f25f5c", false);
       if (aimState.lives <= 0) {
         finishAimRound();
         return;
@@ -1233,7 +1246,7 @@ function updateAimHud() {
 
   if (scoreEl) scoreEl.textContent = String(aimState.score);
   if (hitsEl) {
-    if (m === "survival") hitsEl.textContent = "❤️".repeat(Math.max(0, aimState.lives)) || "0";
+    if (m === "survival") hitsEl.textContent = aimState.lives === 1 ? "1 vida" : `${Math.max(0, aimState.lives)} vidas`;
     else if (m === "flick") hitsEl.textContent = `${aimState.flickDone}/${cfg.totalFlicks}`;
     else hitsEl.textContent = String(aimState.hits);
   }
@@ -1356,15 +1369,15 @@ function computeSensitivityRecommendation(mode, accPct, avgRt) {
 
   const samples = aimState.vectorSamples || [];
   let deltaPct = 0;
-  let title = "Sensibilidade bem calibrada!";
+  let title = "Sensibilidade bem calibrada";
   let desc = "";
   let badgeCls = "badge-green";
 
   if (mode === "track") {
     if (accPct >= 72) {
       deltaPct = 0;
-      title = "Tracking muito estável!";
-      desc = `Acompanhamento de ${accPct}% — sua sensibilidade atual está bem equilibrada para rastrear alvos em movimento.`;
+      title = "Rastreio muito estável";
+      desc = `Acompanhamento de ${accPct}%. Sua sensibilidade atual está bem equilibrada para rastrear alvos em movimento.`;
     } else if (accPct >= 50) {
       deltaPct = -6;
       title = "Leve ajuste sugerido para Tracking";
@@ -1421,8 +1434,8 @@ function computeSensitivityRecommendation(mode, accPct, avgRt) {
       badgeCls = "badge-amber";
     } else {
       deltaPct = 0;
-      title = "Sensibilidade bem calibrada!";
-      desc = `Excelente equilíbrio (Overshoot ${overPct}% · Undershoot ${underPct}% · ${accPct}% de precisão${avgRt ? ` · ${avgRt} ms` : ""}). Mantenha sua configuração atual!`;
+      title = "Sensibilidade bem calibrada";
+      desc = `Excelente equilíbrio (Overshoot ${overPct}% · Undershoot ${underPct}% · ${accPct}% de precisão${avgRt ? ` · ${avgRt} ms` : ""}). Mantenha como está.`;
       badgeCls = "badge-green";
     }
   }
@@ -1499,12 +1512,9 @@ function applyRecommendedSens() {
   if (gameEl) gameEl.value = lastSensRecommendation.gameId;
   if (sensEl) sensEl.value = lastSensRecommendation.suggestedStr;
   recalcEdpiConverter();
-  const card = document.getElementById("aim-edpi-card");
-  if (card && card.scrollIntoView) {
-    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }
+  goTo("sensibilidade");
   showToast(
-    `Sensibilidade sugerida (${lastSensRecommendation.suggestedStr}) aplicada no conversor para todos os jogos!`,
+    `Sensibilidade ${lastSensRecommendation.suggestedStr} aplicada no conversor.`,
     "success"
   );
 }
@@ -1516,7 +1526,7 @@ function peekAimHeatmap() {
   const hint = document.getElementById("aim-banner-hint");
   if (hint) {
     hint.style.display = "block";
-    hint.textContent = "Mapa de cliques: verde = acerto · vermelho = erro (clique na arena para voltar)";
+    hint.textContent = "Mapa de cliques: verde é acerto e vermelho é erro. Clique na arena para voltar.";
   }
 }
 
@@ -1528,7 +1538,7 @@ function renderAimProgressionUi() {
   const modeBest = stats.best[m] || {};
 
   const pbTitle = document.getElementById("aim-pb-mode-title");
-  if (pbTitle) pbTitle.textContent = `${cfg.name} · Recordes salvos`;
+  if (pbTitle) pbTitle.textContent = `${cfg.name}`;
 
   const best15 = modeBest["15"] || 0;
   const best30 = modeBest["30"] || 0;
@@ -1552,7 +1562,7 @@ function renderAimProgressionUi() {
   const thEl = document.getElementById("aim-rank-thresholds");
   if (thEl) {
     const [r1, r2, r3, r4] = cfg.ranks;
-    thEl.textContent = `Patentes (30s): Iniciante ${r1}+ · Habilidoso ${r2}+ · Perito ${r3}+ · Mestre ${r4}+`;
+    thEl.textContent = `Patentes (30s): Iniciante ${r1}+, Habilidoso ${r2}+, Perito ${r3}+, Mestre ${r4}+`;
   }
 
   // Recent 20 list
@@ -1592,7 +1602,7 @@ function renderAimProgressionUi() {
       pills.push(`
         <div class="aim-ach-pill ${ok ? "unlocked" : ""}">
           <span>${escapeHtml(label)} · <b>${escapeHtml(AIM_RANK_NAMES[t])}</b></span>
-          <span>${ok ? "✓" : "○"}</span>
+          <span>${ok ? "Feita" : "Falta"}</span>
         </div>
       `);
     }
@@ -1682,7 +1692,7 @@ function recalcEdpiConverter() {
       const game = chip.getAttribute("data-copy-game") || "";
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(val).then(() => {
-          showToast(`Sensibilidade de ${game} (${val}) copiada!`, "success");
+          showToast(`Sensibilidade de ${game} (${val}) copiada.`, "success");
         }).catch(() => {
           showToast(`Sensibilidade de ${game}: ${val}`, "info");
         });

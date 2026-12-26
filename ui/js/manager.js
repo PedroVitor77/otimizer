@@ -5,35 +5,31 @@ async function loadProcesses() {
     const res = await fetch(`/api/manager/processes?sort_by=${encodeURIComponent(sortBy)}`);
     const data = await res.json();
     currentProcesses = data.processes || [];
-    document.getElementById("proc-hogs-badge").textContent = `${data.hogs_count} vilões de recursos`;
-    renderProcessesTable();
-  } catch (e) {}
+    renderProcesses();
+  } catch (e) {
+    document.getElementById("proc-list").innerHTML = emptyHtml("Não foi possível ler os processos", "Clique em Atualizar para tentar de novo.");
+  }
 }
 
-function renderProcessesTable() {
-  const tbody = document.getElementById("proc-table-body");
-  if (!tbody) return;
-  const q = (document.getElementById("proc-search")?.value || "").toLowerCase();
-  const filtered = currentProcesses.filter(p => !q || p.name.toLowerCase().includes(q) || String(p.pid).includes(q));
-
-  tbody.innerHTML = filtered.map(p => `
-    <tr>
-      <td style="color:var(--text-secondary); font-family:Consolas,monospace;">${p.pid}</td>
-      <td style="font-weight:600;">${escapeHtml(p.name)}</td>
-      <td>
-        ${p.is_hog ? `<span class="badge badge-red">Alto Consumo</span>` : p.protected ? `<span class="badge badge-cyan">Sistema Windows</span>` : `<span class="badge badge-green">Normal</span>`}
-      </td>
-      <td style="font-weight:600; color:${p.cpu_percent > 20 ? 'var(--bad)' : 'var(--text-primary)'};">${p.cpu_percent}%</td>
-      <td style="font-weight:700; color:${p.ram_mb > 500 ? 'var(--warn)' : 'var(--cobalt)'};">${escapeHtml(p.ram_formatted)} (${p.ram_percent}%)</td>
-      <td style="text-align:right;">
-        ${p.protected
-          ? `<span style="font-size:11.5px; color:var(--text-muted);">Protegido</span>`
-          : `<button class="btn btn-sm btn-danger" onclick="killProcessById(${p.pid}, ${JSON.stringify(p.name).replace(/"/g, '&quot;')})">Encerrar</button>`
-        }
-      </td>
-    </tr>
-  `).join("");
+function renderProcesses() {
+  const q = document.getElementById("proc-search").value.toLowerCase();
+  const list = currentProcesses.filter(p => !q || p.name.toLowerCase().includes(q) || String(p.pid).includes(q));
+  document.getElementById("proc-list").innerHTML = list.map(p => rowHtml({
+    dot: p.is_hog ? "warn" : "idle",
+    title: escapeHtml(p.name),
+    desc: `${fmtNum(p.cpu_percent)}% do processador, PID ${p.pid}${!p.is_hog ? "" : p.cpu_percent >= 15 ? ". Usando muito o processador" : ". Usando muita memória"}`,
+    right: `<span class="v">${escapeHtml(p.ram_formatted)}</span>` + (p.protected
+      ? '<span class="tag">Do Windows</span>'
+      : `<button class="btn btn-danger" data-kill="${p.pid}">Encerrar</button>`)
+  })).join("") || emptyHtml("Nenhum processo encontrado", `Nada aberto com "${escapeHtml(q)}".`);
 }
+
+document.getElementById("proc-list").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-kill]");
+  if (!btn) return;
+  const p = currentProcesses.find(x => x.pid === Number(btn.dataset.kill));
+  if (p) killProcessById(p.pid, p.name);
+});
 
 async function killProcessById(pid, name) {
   const proc = currentProcesses.find(p => p.pid === pid);
@@ -64,7 +60,7 @@ async function killProcessById(pid, name) {
 async function loadStartupItems() {
   const container = document.getElementById("startup-list-container");
   if (!container) return;
-  container.innerHTML = `<div class="card" style="text-align:center; padding:30px;"><span class="spinner"></span> Carregando programas de inicialização...</div>`;
+  if (!container.children.length) container.innerHTML = loadingHtml("Lendo o que abre com o Windows");
   try {
     const res = await fetch("/api/manager/startup");
     const data = await res.json();
@@ -77,36 +73,21 @@ async function loadStartupItems() {
 }
 
 function renderStartupItems(items) {
-  const container = document.getElementById("startup-list-container");
-  if (!items.length) {
-    container.innerHTML = `<div class="card" style="text-align:center; padding:30px; color:var(--text-secondary);">Nenhum item de inicialização encontrado.</div>`;
-    return;
-  }
-  container.innerHTML = items.map((item, idx) => {
+  document.getElementById("startup-list-container").innerHTML = items.map(item => {
     const locked = item.requires_admin && isAdmin === false;
-    return `
-    <div class="category-row ${locked ? "is-blocked" : ""}">
-      <div class="category-left">
-        <div>
-          <div class="category-title">
-            ${escapeHtml(item.name)}
-            ${item.enabled ? `<span class="badge badge-green" style="margin-left:8px;">Inicia com o Windows</span>` : `<span class="badge badge-amber" style="margin-left:8px;">Desativado no Boot</span>`}
-            <span class="badge badge-cyan" style="margin-left:4px;">${escapeHtml(item.location)}</span>
-            ${locked ? `<span class="badge badge-amber" style="margin-left:4px;">Requer administrador</span>` : ""}
-          </div>
-          <div class="category-samples" style="margin-top:4px;">${escapeHtml(item.command)}</div>
-        </div>
-      </div>
-      <div class="category-right">
-        <label class="switch" ${locked ? 'title="Requer modo administrador"' : ""}>
-          <input type="checkbox" ${item.enabled ? "checked" : ""} ${locked ? "disabled" : ""} onchange="toggleStartup(${JSON.stringify(item.id).replace(/"/g, '&quot;')}, this.checked)" />
-          <span class="slider"></span>
-        </label>
-      </div>
-    </div>
-  `;
-  }).join("");
+    return rowHtml({
+      tag: "label",
+      cls: locked ? "off" : "",
+      title: escapeHtml(item.name),
+      desc: `${escapeHtml(item.command)}${locked ? "<br>Só muda no modo administrador" : ""}`,
+      right: `<span class="tag">${escapeHtml(item.location)}</span><input type="checkbox" class="sw" role="switch" data-startup="${escapeHtml(item.id)}" ${item.enabled ? "checked" : ""} ${locked ? "disabled" : ""}>`
+    });
+  }).join("") || emptyHtml("Nada abre junto com o Windows");
 }
+
+document.getElementById("startup-list-container").addEventListener("change", (e) => {
+  if (e.target.dataset.startup) toggleStartup(e.target.dataset.startup, e.target.checked);
+});
 
 async function toggleStartup(itemId, enable) {
   try {
@@ -125,61 +106,54 @@ async function toggleStartup(itemId, enable) {
 }
 
 async function loadInstalledPrograms() {
-  const tbody = document.getElementById("prog-table-body");
-  if (!tbody) return;
-  tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:30px;"><span class="spinner"></span> Listando programas instalados no Windows...</td></tr>`;
+  if (!currentPrograms.length) {
+    document.getElementById("prog-list").innerHTML = loadingHtml("Lendo os programas instalados");
+    document.getElementById("ghost-list").innerHTML = loadingHtml("Procurando entradas sem programa");
+  }
   try {
     const res = await fetch("/api/manager/programs");
     const data = await res.json();
     currentPrograms = data.programs || [];
-    document.getElementById("prog-count-badge").textContent = `${currentPrograms.length} programas instalados`;
-    renderProgramsTable();
-  } catch (e) {}
+    renderPrograms();
+  } catch (e) {
+    const failed = emptyHtml("Não foi possível ler os programas", "Saia desta tela e volte para tentar de novo.");
+    document.getElementById("prog-list").innerHTML = failed;
+    document.getElementById("ghost-list").innerHTML = failed;
+  }
 }
 
-function renderProgramsTable() {
-  const tbody = document.getElementById("prog-table-body");
-  if (!tbody) return;
-  const q = (document.getElementById("prog-search")?.value || "").toLowerCase();
-  const filtered = currentPrograms.filter(p => !q || p.name.toLowerCase().includes(q) || p.publisher.toLowerCase().includes(q));
-
-  tbody.innerHTML = filtered.map((p, idx) => `
-    <tr>
-      <td style="font-weight:600;">
-        ${escapeHtml(p.name)}
-        ${p.is_ghost ? `<span class="badge badge-amber" style="margin-left:6px; font-size:10px;" title="A pasta original deste programa já foi apagada do disco, restando apenas este registro órfão no Windows.">👻 Registro Fantasma</span>` : ""}
-      </td>
-      <td style="color:var(--text-secondary);">${escapeHtml(p.publisher)}</td>
-      <td><span class="badge badge-cyan">${escapeHtml(p.version || "--")}</span></td>
-      <td style="font-weight:700; color:${p.is_ghost ? 'var(--text-secondary)' : (p.size_bytes > 500 * 1024 * 1024 ? 'var(--warn)' : 'var(--text-primary)')};" title="${p.is_ghost ? 'Tamanho gravado no Registro antes da pasta ser apagada (não ocupa espaço real no disco)' : ''}">
-        ${escapeHtml(p.size_formatted)}${p.is_ghost ? ` <span style="font-size:11px; font-weight:500; opacity:0.75;">(órfão)</span>` : ""}
-      </td>
-      <td style="color:var(--text-secondary); font-size:12px;">${escapeHtml(p.install_date)}</td>
-      <td style="text-align:right;">
-        <div style="display:flex; gap:6px; justify-content:flex-end;">
-          <button class="btn btn-sm btn-danger prog-uninstall-btn" data-fidx="${idx}">${p.is_ghost ? "Remover Órfão" : "Desinstalar"}</button>
-        </div>
-      </td>
-    </tr>
-  `).join("");
-
-  tbody.querySelectorAll(".prog-uninstall-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const p = filtered[Number(btn.getAttribute("data-fidx"))];
-      if (p) uninstallProgram(p.uninstall_string, p.name);
-    });
+// Installed programs in one screen; entries whose folder is already gone in the other
+function renderPrograms() {
+  const q = document.getElementById("prog-search").value.toLowerCase();
+  const installed = currentPrograms.filter(p => !p.is_ghost);
+  const shown = installed.filter(p => !q || p.name.toLowerCase().includes(q) || p.publisher.toLowerCase().includes(q));
+  setText("prog-count", `${installed.length} programas`);
+  const row = (p, label) => rowHtml({
+    title: escapeHtml(p.name),
+    desc: escapeHtml([p.version ? `Versão ${p.version}` : "", p.publisher, label === "Desinstalar" && p.install_date && p.install_date !== "--" ? `instalado em ${p.install_date}` : ""].filter(Boolean).join(", ")),
+    right: `${label === "Desinstalar" && p.size_bytes > 0 ? `<span class="v">${escapeHtml(p.size_formatted)}</span>` : ""}<button class="btn" data-prog="${currentPrograms.indexOf(p)}">${label}</button>`
   });
+  document.getElementById("prog-list").innerHTML = shown.map(p => row(p, "Desinstalar")).join("")
+    || emptyHtml("Nenhum programa encontrado", `Nada instalado com "${escapeHtml(q)}".`);
+  document.getElementById("ghost-list").innerHTML = currentPrograms.filter(p => p.is_ghost).map(p => row(p, "Remover")).join("")
+    || emptyHtml("Nenhuma sobra", "Todo programa da lista do Windows ainda está no disco.");
 }
+
+["prog-list", "ghost-list"].forEach(id => document.getElementById(id).addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-prog]");
+  const p = btn && currentPrograms[Number(btn.dataset.prog)];
+  if (p) uninstallProgram(p.uninstall_string, p.name);
+}));
 
 async function uninstallProgram(uninstallString, appName) {
   const prog = currentPrograms.find(p => p.uninstall_string === uninstallString);
   if (prog && prog.is_ghost) {
     const cleanGhost = await confirmDialog({
-      title: `Registro Fantasma: ${appName}`,
-      message: "A pasta e o desinstalador deste programa já foram apagados do seu disco anteriormente, restando apenas uma entrada fantasma no Registro do Windows.",
-      items: [{ name: appName, detail: "Não ocupa espaço real no disco" }],
-      note: "Deseja abrir o Deep Clean agora para remover essa entrada órfã da lista de programas do Windows?",
-      confirmLabel: "🧹 Limpar Registro Fantasma"
+      title: `Remover a sobra de ${appName}?`,
+      message: "O programa já saiu do disco, mas continua na lista de programas do Windows.",
+      items: [{ name: appName, detail: "Não ocupa espaço" }],
+      note: "Na próxima janela você confere cada item antes de remover.",
+      confirmLabel: "Ver o que ficou"
     });
     if (cleanGhost) {
       scanLeftoversForApp(appName, prog.publisher || "");
@@ -212,10 +186,10 @@ async function uninstallProgram(uninstallString, appName) {
     if (data.success) {
       setTimeout(async () => {
         const wantDeepClean = await confirmDialog({
-          title: "Caçador de Sobras (Deep Clean)",
-          message: `O desinstalador oficial de '${appName}' foi iniciado na janela do Windows.`,
-          note: "Quando a desinstalação terminar, deseja fazer uma varredura profunda em busca de pastas órfãs e chaves de registro deixadas para trás?",
-          confirmLabel: "🧹 Caçar Sobras Agora"
+          title: "Procurar o que ficou?",
+          message: `O desinstalador de ${appName} foi aberto. Termine a desinstalação nele antes de continuar.`,
+          note: "O PulsePC procura pastas, atalhos e chaves que o programa deixou, e você escolhe o que remover.",
+          confirmLabel: "Já terminou, procurar"
         });
         if (wantDeepClean) {
           scanLeftoversForApp(appName, prog ? prog.publisher : "");
@@ -235,24 +209,15 @@ let currentLeftovers = null;
 async function scanLeftoversForApp(appName, publisher = "") {
   const modal = document.getElementById("leftovers-modal-backdrop");
   const list = document.getElementById("leftovers-list");
-  const title = document.getElementById("leftovers-modal-title");
-  const badge = document.getElementById("leftovers-count-badge");
   const desc = document.getElementById("leftovers-modal-desc");
   const sizeEl = document.getElementById("leftovers-total-size");
   const btnClean = document.getElementById("btn-confirm-clean-leftovers");
 
-  if (!modal || !list) return;
-
-  if (title) title.textContent = `🧹 Caçador de Sobras: ${appName}`;
-  if (badge) {
-    badge.textContent = "Buscando...";
-    badge.className = "badge badge-amber";
-  }
-  if (desc) desc.textContent = "Varrendo AppData, ProgramData, atalhos e chaves do Registro por pastas e arquivos deixados para trás...";
-  if (sizeEl) sizeEl.textContent = "Calculando tamanho...";
-  if (btnClean) btnClean.disabled = true;
-
-  list.innerHTML = `<div style="text-align:center; padding:30px; color:var(--text-secondary); font-size:13px;"><span class="spinner" style="display:inline-block; margin-right:8px;"></span>Escaneando sobras no disco e no Registro...</div>`;
+  setText("leftovers-modal-title", `Sobras de ${appName}`);
+  desc.textContent = "Procurando nas pastas de dados, nos atalhos e no Registro.";
+  sizeEl.textContent = "";
+  btnClean.disabled = true;
+  list.innerHTML = `<div class="list">${loadingHtml("Procurando")}</div>`;
   modal.hidden = false;
 
   try {
@@ -264,109 +229,47 @@ async function scanLeftoversForApp(appName, publisher = "") {
     const data = await res.json();
     currentLeftovers = data;
 
-    if (badge) {
-      badge.textContent = `${data.total_items} sobras encontradas`;
-      badge.className = data.total_items > 0 ? "badge badge-green" : "badge badge-cyan";
-    }
-
     if (data.still_installed) {
-      badge.textContent = "Ainda instalado";
-      badge.className = "badge badge-amber";
-      list.innerHTML = `
-        <div style="text-align:center; padding:26px; color:var(--text-secondary); font-size:13px;">
-          <div style="font-weight:700; color:var(--text-primary); margin-bottom:6px;">${escapeHtml(appName)} ainda está instalado</div>
-          Termine a desinstalação na janela do Windows e procure de novo. Enquanto o programa existe, os arquivos dele estão em uso e não são sobras.
-          <div style="margin-top:14px;"><button class="btn btn-sm btn-primary" id="btn-leftovers-retry">Procurar de novo</button></div>
-        </div>`;
+      desc.textContent = "Enquanto o programa existe, os arquivos dele estão em uso e não são sobras.";
+      list.innerHTML = `<div class="list">${rowHtml({
+        dot: "warn",
+        title: `${escapeHtml(appName)} ainda está instalado`,
+        desc: "Termine a desinstalação na janela do Windows e procure de novo.",
+        right: '<button class="btn" id="btn-leftovers-retry">Procurar de novo</button>'
+      })}</div>`;
       document.getElementById("btn-leftovers-retry").addEventListener("click", () => scanLeftoversForApp(appName, publisher));
-      if (sizeEl) sizeEl.textContent = "Total selecionado: 0 B";
       return;
     }
-
     if (data.total_items === 0) {
-      list.innerHTML = `
-        <div style="text-align:center; padding:30px; color:var(--accent-emerald);">
-          <div style="font-size:24px; margin-bottom:8px;">✨</div>
-          <div style="font-weight:700; font-size:14px;">Nenhuma sobra encontrada!</div>
-          <div style="font-size:12.5px; color:var(--text-secondary); margin-top:4px;">O aplicativo não deixou pastas órfãs ou chaves no registro nos locais padrão.</div>
-        </div>
-      `;
-      if (sizeEl) sizeEl.textContent = "Total selecionado: 0 B";
-      if (btnClean) btnClean.disabled = true;
+      desc.textContent = "";
+      list.innerHTML = `<div class="list">${emptyHtml("Nada ficou para trás", "Nenhuma pasta, atalho ou chave com o nome do programa.")}</div>`;
       return;
     }
 
-    if (desc) desc.textContent = "Encontradas pelo nome do programa. Confira cada item e marque o que quer remover. Pastas e arquivos vão para a Lixeira, e as chaves são salvas em um arquivo .reg antes.";
-    let itemsHtml = "";
-
+    desc.textContent = "Encontradas pelo nome do programa. Confira cada item antes de marcar. Pastas e arquivos vão para a Lixeira, e as chaves são salvas em um arquivo .reg antes.";
     // Nothing starts selected, except the orphan entry the user asked to remove
-    // Folders
-    if (data.folders && data.folders.length > 0) {
-      itemsHtml += `<div style="font-size:11px; text-transform:uppercase; letter-spacing:0.8px; color:var(--text-secondary); font-weight:700; margin-top:4px;">Pastas Residuais no Disco (${data.folders.length})</div>`;
-      data.folders.forEach((f, idx) => {
-        itemsHtml += `
-          <label style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:8px; cursor:pointer;">
-            <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-              <input type="checkbox" class="leftover-folder-cb" data-idx="${idx}" onchange="updateLeftoversSelectedTotal()">
-              <div style="min-width:0; overflow:hidden;">
-                <div style="font-weight:600; font-size:12.5px;">📁 ${escapeHtml(f.name)}</div>
-                <div style="font-size:11px; color:var(--text-secondary); white-space:nowrap; text-overflow:ellipsis; overflow:hidden;">${escapeHtml(f.path)}</div>
-              </div>
-            </div>
-            <span style="font-weight:700; font-size:12px; color:var(--accent-emerald); flex-shrink:0;">${escapeHtml(f.size_formatted)}</span>
-          </label>
-        `;
-      });
-    }
-
-    // Files / Shortcuts
-    if (data.files && data.files.length > 0) {
-      itemsHtml += `<div style="font-size:11px; text-transform:uppercase; letter-spacing:0.8px; color:var(--text-secondary); font-weight:700; margin-top:10px;">Atalhos & Arquivos Órfãos (${data.files.length})</div>`;
-      data.files.forEach((f, idx) => {
-        itemsHtml += `
-          <label style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:8px; cursor:pointer;">
-            <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-              <input type="checkbox" class="leftover-file-cb" data-idx="${idx}" onchange="updateLeftoversSelectedTotal()">
-              <div style="min-width:0; overflow:hidden;">
-                <div style="font-weight:600; font-size:12.5px;">📄 ${escapeHtml(f.name)}</div>
-                <div style="font-size:11px; color:var(--text-secondary); white-space:nowrap; text-overflow:ellipsis; overflow:hidden;">${escapeHtml(f.path)}</div>
-              </div>
-            </div>
-            <span style="font-size:11.5px; color:var(--text-secondary); flex-shrink:0;">${escapeHtml(f.size_formatted)}</span>
-          </label>
-        `;
-      });
-    }
-
-    // Registry Keys
-    if (data.registry_keys && data.registry_keys.length > 0) {
-      itemsHtml += `<div style="font-size:11px; text-transform:uppercase; letter-spacing:0.8px; color:var(--text-secondary); font-weight:700; margin-top:10px;">Chaves Residuais no Registro do Windows (${data.registry_keys.length})</div>`;
-      data.registry_keys.forEach((rk, idx) => {
-        const subDesc = rk.is_uninstall_entry
-          ? "Entrada fantasma na lista de Programas Instalados do Windows"
-          : "Chave de configuração órfã";
-        const badgeLbl = rk.is_uninstall_entry ? "👻 Registro Fantasma" : "Registro";
-        itemsHtml += `
-          <label style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:8px; cursor:pointer;">
-            <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-              <input type="checkbox" class="leftover-reg-cb" data-idx="${idx}" ${rk.is_uninstall_entry ? "checked" : ""} onchange="updateLeftoversSelectedTotal()">
-              <div style="min-width:0; overflow:hidden;">
-                <div style="font-weight:600; font-size:12.5px;">🔑 ${escapeHtml(rk.display)}</div>
-                <div style="font-size:11px; color:var(--text-secondary);">${subDesc}</div>
-              </div>
-            </div>
-            <span class="badge badge-amber" style="font-size:10px; flex-shrink:0;">${badgeLbl}</span>
-          </label>
-        `;
-      });
-    }
-
-    list.innerHTML = itemsHtml;
-    if (btnClean) btnClean.disabled = false;
+    const group = (title, items, kind, toRow) => !items || !items.length ? "" :
+      `<h3>${title}</h3><div class="list">${items.map((it, idx) => {
+        const r = toRow(it);
+        return rowHtml({
+          tag: "label",
+          left: `<input type="checkbox" class="leftover-${kind}-cb" data-idx="${idx}" ${r.checked ? "checked" : ""} onchange="updateLeftoversSelectedTotal()">`,
+          title: escapeHtml(r.title), desc: escapeHtml(r.desc),
+          right: r.size ? `<span class="v">${escapeHtml(r.size)}</span>` : ""
+        });
+      }).join("")}</div>`;
+    const asFile = (f) => ({ title: f.name, desc: f.path, size: f.size_formatted });
+    list.innerHTML =
+      group("Pastas", data.folders, "folder", asFile) +
+      group("Atalhos e arquivos", data.files, "file", asFile) +
+      group("Registro do Windows", data.registry_keys, "reg", rk => ({
+        title: rk.display,
+        desc: rk.is_uninstall_entry ? "Entrada na lista de programas instalados" : "Configuração do programa",
+        checked: rk.is_uninstall_entry
+      }));
     updateLeftoversSelectedTotal();
-
   } catch (e) {
-    list.innerHTML = `<div style="text-align:center; padding:20px; color:var(--text-secondary); font-size:12.5px;">Erro ao escanear sobras: ${escapeHtml(e && e.message ? e.message : String(e))}</div>`;
+    list.innerHTML = `<div class="list">${emptyHtml("Não foi possível procurar", escapeHtml(e && e.message ? e.message : String(e)))}</div>`;
   }
 }
 
@@ -401,7 +304,7 @@ function updateLeftoversSelectedTotal() {
 
   const sizeEl = document.getElementById("leftovers-total-size");
   if (sizeEl) {
-    sizeEl.textContent = `Total selecionado: ${formatBytesJs(totalBytes)} (${count} itens)`;
+    sizeEl.textContent = count ? `${count === 1 ? "1 item" : `${count} itens`}${totalBytes ? `, ${formatBytesJs(totalBytes)}` : ""}` : "Nada selecionado";
   }
 
   const btnClean = document.getElementById("btn-confirm-clean-leftovers");
@@ -438,7 +341,7 @@ async function cleanSelectedLeftovers() {
   const btnClean = document.getElementById("btn-confirm-clean-leftovers");
   if (btnClean) {
     btnClean.disabled = true;
-    btnClean.textContent = "Eliminando sobras...";
+    btnClean.textContent = "Removendo";
   }
 
   try {
@@ -478,11 +381,11 @@ async function cleanSelectedLeftovers() {
       await loadInstalledPrograms();
     }
   } catch (e) {
-    showToast("Erro ao processar Deep Clean.", "error");
+    showToast("Não foi possível remover as sobras.", "error");
   } finally {
     if (btnClean) {
       btnClean.disabled = false;
-      btnClean.textContent = "Eliminar Sobras (Lixeira)";
+      btnClean.textContent = "Remover selecionados";
     }
   }
 }

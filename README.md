@@ -30,14 +30,14 @@ python app.py
 
 ## 🛠️ Funcionalidades Incluídas
 
-1. **Painel de Saúde da Máquina (Dashboard em Tempo Real)**
-   - **Score de Saúde (0–100%)** dinâmico com diagnóstico automático de gargalos.
-   - **Otimização Rápida em 1 Clique (Super Boost)**: libera memória RAM ociosa, limpa arquivos temporários seguros e limpa o cache DNS simultaneamente.
+1. **Início: saúde da máquina em tempo real**
+   - **Diagnóstico automático**: uma frase resume o estado do PC, e cada alerta tem um botão que leva à tela que resolve.
+   - **Manutenção rápida**: libera memória RAM ociosa, limpa arquivos temporários seguros e limpa o cache DNS simultaneamente.
    - **Monitoramento ao Vivo**: CPU (total, frequência e por thread), Memória RAM, Atividade de Leitura/Escrita de Disco (MB/s), Rede (Download/Upload), GPU e Saúde Física dos SSDs/HDs (**S.M.A.R.T.**).
 
 2. **Limpador Inteligente de Arquivos Inúteis**
    - Analisa e exibe pré-visualização detalhada antes de apagar:
-     - Arquivos Temporários do Usuário (`%TEMP%`) e do Windows (`C:\Windows\Temp`)
+     - Arquivos Temporários do Usuário (`%TEMP%`) e do Windows (`C:\Windows\Temp`), sem tocar nos criados ou alterados nas últimas 24 horas
      - Cache `Prefetch` do Sistema
      - Cache de Navegadores (Chrome, Edge, Brave, Opera, Vivaldi, Firefox — **preservando 100% das senhas, logins e histórico**)
      - Caches de Aplicativos e Shaders (Discord, Spotify, VSCode, NVIDIA/AMD DXCache)

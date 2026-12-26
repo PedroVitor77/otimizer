@@ -318,7 +318,7 @@ def _run_upgrade_worker(targets: List[Dict[str, str]]):
             if success:
                 with _updater_lock:
                     _upgrade_state["completed"].append(target)
-                    _upgrade_state["logs"].append(f"✓ {target['name']} atualizado com sucesso!")
+                    _upgrade_state["logs"].append(f"{target['name']} atualizado.")
             else:
                 err_summary = "Instalação falhou ou requer permissão elevada"
                 for l in output.splitlines():
@@ -327,7 +327,7 @@ def _run_upgrade_worker(targets: List[Dict[str, str]]):
                         break
                 with _updater_lock:
                     _upgrade_state["failed"].append({**target, "error": err_summary})
-                    _upgrade_state["logs"].append(f"✕ {target['name']}: {err_summary}")
+                    _upgrade_state["logs"].append(f"{target['name']}: {err_summary}")
 
         except subprocess.TimeoutExpired:
             if _active_process:
@@ -338,11 +338,11 @@ def _run_upgrade_worker(targets: List[Dict[str, str]]):
                 _active_process = None
             with _updater_lock:
                 _upgrade_state["failed"].append({**target, "error": "Tempo limite esgotado (5 min)"})
-                _upgrade_state["logs"].append(f"✕ {target['name']}: Tempo limite esgotado.")
+                _upgrade_state["logs"].append(f"{target['name']}: Tempo limite esgotado.")
         except Exception as e:
             with _updater_lock:
                 _upgrade_state["failed"].append({**target, "error": str(e)})
-                _upgrade_state["logs"].append(f"✕ {target['name']}: Erro {e}")
+                _upgrade_state["logs"].append(f"{target['name']}: Erro {e}")
 
     with _updater_lock:
         if _upgrade_state["status"] != "cancelled":

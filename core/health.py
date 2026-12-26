@@ -323,9 +323,9 @@ def is_link_or_junction(entry: "os.DirEntry") -> bool:
 def format_bytes(size: float) -> str:
     for unit in ["B", "KB", "MB", "GB", "TB"]:
         if abs(size) < 1024.0:
-            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+            return f"{size:.1f} {unit}".replace(".", ",") if unit != "B" else f"{int(size)} B"
         size /= 1024.0
-    return f"{size:.1f} PB"
+    return f"{size:.1f} PB".replace(".", ",")
 
 
 def get_uptime_info() -> Dict[str, Any]:
@@ -552,58 +552,69 @@ def get_realtime_metrics() -> Dict[str, Any]:
     if vm.percent >= 90:
         score -= 22
         alerts.append({
+            "id": "ram",
             "level": "critical",
-            "title": "Memória RAM Crítica",
-            "message": f"O uso de RAM está em {vm.percent:.0f}%. Use o Otimizador de RAM ou encerre processos pesados."
+            "title": "Memória quase cheia",
+            "message": f"{vm.percent:.0f}% em uso. Fechar o que mais ocupa resolve na hora."
         })
     elif vm.percent >= 78:
         score -= 10
         alerts.append({
+            "id": "ram",
             "level": "warning",
-            "title": "Uso Elevado de Memória RAM",
-            "message": f"Sua RAM está em {vm.percent:.0f}% ({round(vm.used / (1024**3), 1)} GB em uso). Recomendado liberar memória ociosa."
+            "title": "Memória bastante ocupada",
+            "message": f"{vm.percent:.0f}% em uso. Um jogo pesado pode travar com pouca folga."
         })
 
     # Check CPU
     if cpu_percent >= 90:
         score -= 18
         alerts.append({
+            "id": "cpu",
             "level": "critical",
-            "title": "Processador Sobrecarregado",
-            "message": f"A CPU está operando a {cpu_percent:.0f}%. Verifique os processos vilões na aba Processos."
+            "title": "Processador no limite",
+            "message": "Algum programa está usando quase todo o processador agora."
         })
     elif cpu_percent >= 75:
         score -= 8
         alerts.append({
+            "id": "cpu",
             "level": "warning",
-            "title": "Carga Alta de CPU",
-            "message": f"O uso do processador está em {cpu_percent:.0f}%."
+            "title": "Processador bastante ocupado",
+            "message": "Pode ser passageiro. Se continuar, veja qual programa está usando."
         })
 
     # Check Disks
     for d in disks:
+        drive = d["mountpoint"].rstrip("\\")
+        free = f"{d['free_gb']:.0f}" if d["free_gb"] >= 10 else f"{d['free_gb']:.1f}".replace(".", ",")
         if d["percent"] >= 92:
             score -= 20
             alerts.append({
+                "id": "disk",
+                "target": d["mountpoint"],
                 "level": "critical",
-                "title": f"Disco {d['mountpoint']} Quase Cheio ({d['percent']:.0f}%)",
-                "message": f"Restam apenas {d['free_gb']} GB livres. Execute a Limpeza de Arquivos Inúteis e o Scanner de Arquivos Grandes."
+                "title": f"Disco {drive} com só {free} GB livres",
+                "message": f"{d['percent']:.0f}% ocupado. O Windows e os jogos ficam lentos sem espaço."
             })
         elif d["percent"] >= 82:
             score -= 10
             alerts.append({
+                "id": "disk",
+                "target": d["mountpoint"],
                 "level": "warning",
-                "title": f"Espaço Reduzido em {d['mountpoint']} ({d['percent']:.0f}%)",
-                "message": f"Restam {d['free_gb']} GB livres no disco {d['mountpoint']}."
+                "title": f"Disco {drive} com {free} GB livres",
+                "message": f"{d['percent']:.0f}% ocupado."
             })
 
     # Check Uptime
     if uptime["days"] >= 7:
         score -= 8
         alerts.append({
+            "id": "uptime",
             "level": "info",
-            "title": f"Computador Ligado há {uptime['days']} Dias",
-            "message": "Reiniciar o Windows periodicamente ajuda a limpar caches de kernel e aplicar atualizações pendentes."
+            "title": f"PC ligado há {uptime['days']} dias",
+            "message": "Reiniciar libera memória e termina atualizações do Windows que estão esperando."
         })
 
     # Check SMART from cached hardware specs if available
@@ -613,16 +624,18 @@ def get_realtime_metrics() -> Dict[str, Any]:
             if health_st not in ("healthy", "saudável", "ok", ""):
                 score -= 25
                 alerts.append({
+                    "id": "smart",
                     "level": "critical",
-                    "title": f"Alerta S.M.A.R.T. no Disco {pd.get('FriendlyName', '')}",
-                    "message": f"O status físico reportado pelo disco é '{pd.get('HealthStatus')}'. Faça backup dos seus dados importantes!"
+                    "title": f"O disco {pd.get('FriendlyName', '')} pode estar falhando",
+                    "message": f"O próprio disco informa o estado '{pd.get('HealthStatus')}'. Copie seus arquivos importantes para outro lugar."
                 })
 
     if not alerts:
         alerts.append({
+            "id": "ok",
             "level": "healthy",
-            "title": "Sistema Operando em Ótimo Estado",
-            "message": "Nenhum gargalo crítico de CPU, Memória ou Disco detectado no momento."
+            "title": "Tudo em ordem",
+            "message": "Processador, memória e discos estão com folga agora."
         })
 
     score = max(15, min(100, score))

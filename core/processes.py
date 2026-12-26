@@ -1,6 +1,7 @@
 """Running process inspection and safe termination."""
 
 import os
+import time
 from typing import Any, Dict, List
 
 import psutil
@@ -33,7 +34,18 @@ CRITICAL_PROCESSES = {
 }
 
 
+_last_cpu_sample = float("-inf")
+
+
 def get_processes(sort_by: str = "ram", limit: int = 80) -> Dict[str, Any]:
+    global _last_cpu_sample
+    # psutil measures CPU between two calls: without a recent one, everything would read 0%
+    if time.monotonic() - _last_cpu_sample > 60:
+        for _ in psutil.process_iter(["cpu_percent"]):
+            pass
+        time.sleep(0.4)
+    _last_cpu_sample = time.monotonic()
+
     my_pid = os.getpid()
     procs: List[Dict[str, Any]] = []
     hogs_count = 0

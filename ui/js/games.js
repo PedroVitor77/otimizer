@@ -47,87 +47,37 @@ function drawGamerFrametimeWave(ftMs, active) {
   ctx.fill();
 }
 
-function drawGamerGpuRing(loadPct) {
-  const canvas = document.getElementById("gamerGpuRingCanvas");
-  if (!canvas) return;
-  const c = setupCanvas(canvas);
-  if (!c) return;
-  const { ctx, w, h } = c;
-  ctx.clearRect(0, 0, w, h);
-  const pct = Math.max(0, Math.min(100, Number(loadPct) || 0));
-  const color = pct >= 90 ? (cssVar("--warn") || "#f5b83d") : (cssVar("--cyan") || "#38BDF8");
-  drawArc(ctx, w / 2, h / 2, Math.min(w, h) / 2 - 7, 7, pct, color, cssVar("--track"));
-}
-
 async function pollGamerTelemetry() {
   if (isGamerTelemetryPolling) return;
   isGamerTelemetryPolling = true;
-
   try {
     const res = await fetch("/api/game-monitor/telemetry");
     if (!res.ok) return;
     const data = await res.json();
 
-    // 1. Active Game Hero Card
-    const game = data.game || {};
-    const statusBadge = document.getElementById("game-status-badge");
-    const pidBadge = document.getElementById("game-pid-badge");
-    const titleEl = document.getElementById("game-active-title");
-    const descEl = document.getElementById("game-active-desc");
-
-    if (game.active) {
-      if (statusBadge) {
-        statusBadge.className = "badge badge-green";
-        statusBadge.innerHTML = `<span class="live-dot"></span>Jogo Detectado: ${escapeHtml(game.name)}`;
-      }
-      if (pidBadge) {
-        pidBadge.style.display = "inline-block";
-        pidBadge.textContent = `PID: ${game.pid}`;
-      }
-      if (titleEl) titleEl.textContent = game.name;
-      if (descEl) {
-        const cpuTxt = game.game_cpu_percent != null ? `${game.game_cpu_percent}%` : "--";
-        const ramTxt = game.game_ram_mb != null ? `${game.game_ram_mb} MB` : "--";
-        descEl.textContent = `Processo ${game.exe_name || ""} • CPU: ${cpuTxt} • RAM: ${ramTxt}`;
-      }
-    } else {
-      if (statusBadge) {
-        statusBadge.className = "badge badge-cyan";
-        statusBadge.innerHTML = `<span class="live-dot" style="background:var(--accent-cyan);"></span>Pronto para Jogar`;
-      }
-      if (pidBadge) pidBadge.style.display = "none";
-      if (titleEl) titleEl.textContent = "Nenhum jogo em execução";
-      if (descEl) {
-        descEl.textContent = "Inicie qualquer jogo (Steam, Epic, Riot, EA, Battle.net). O PulsePC detectará e otimizará automaticamente.";
-      }
-    }
-
-    // 2. FPS & Frametime Card
-    const fpsDisp = document.getElementById("gamer-fps-display");
-    const ftDisp = document.getElementById("gamer-frametime-detail");
-    const lowDisp = document.getElementById("gamer-1pct-low");
-    const stabTag = document.getElementById("gamer-stability-tag");
-
     // Real FPS of the running game, read with PresentMon (see core/fps_capture.py)
+    const game = data.game || {};
     const fpsOk = game.active && game.fps_status === "running" && game.fps_current;
-    const btnFpsAdmin = document.getElementById("btn-fps-admin");
-    const badgeFps = document.getElementById("gamer-stability-badge");
-    if (fpsDisp) fpsDisp.textContent = fpsOk ? game.fps_current : "--";
-    if (ftDisp) {
-      ftDisp.textContent = fpsOk
-        ? `Tempo de quadro: ${game.frame_time_ms} ms`
-        : (game.active ? (game.fps_message || "Medindo...") : "Inicie um jogo para medir o FPS.");
-    }
-    if (lowDisp) lowDisp.textContent = fpsOk && game.fps_1pct_low ? `${game.fps_1pct_low} FPS` : "-- FPS";
-    if (stabTag) {
-      stabTag.textContent = fpsOk && game.fps_1pct_low ? (game.fps_1pct_low >= 55 ? "Estável" : "Oscilando") : "";
-      stabTag.style.color = fpsOk && game.fps_1pct_low >= 55 ? "var(--accent-emerald)" : "var(--accent-amber)";
-    }
-    if (badgeFps) {
-      badgeFps.textContent = fpsOk ? "Ao vivo" : (game.fps_status === "needs_admin" ? "Requer admin" : "Aguardando");
-      badgeFps.className = fpsOk ? "badge badge-green" : (game.fps_status === "needs_admin" ? "badge badge-amber" : "badge badge-cyan");
-    }
-    if (btnFpsAdmin) btnFpsAdmin.style.display = game.active && game.fps_status === "needs_admin" ? "block" : "none";
+    const needsAdmin = Boolean(game.active && game.fps_status === "needs_admin");
+    document.querySelector(".fps-now").classList.toggle("idle", !fpsOk);
+    setText("gamer-fps-display", fpsOk ? game.fps_current : "--");
+    setText("game-active-title", game.active ? `FPS em ${game.name}` : "Nenhum jogo aberto");
+    setText("gamer-frametime-detail", fpsOk
+      ? `Cada quadro leva ${fmtNum(game.frame_time_ms)} ms. Picos na linha são travadas curtas.`
+      : game.active ? (game.fps_message || "Medindo o jogo.") : "O tempo de cada quadro aparece aqui.");
+    setText("game-active-desc", !game.active
+      ? "Abra um jogo e o PulsePC detecta sozinho."
+      : [
+          game.exe_name,
+          game.game_cpu_percent != null ? `${game.game_cpu_percent}% do processador` : "",
+          game.game_ram_mb != null ? `${fmtInt(game.game_ram_mb)} MB de memória` : ""
+        ].filter(Boolean).join(", "));
+    const low = fpsOk && game.fps_1pct_low;
+    const lowTag = document.getElementById("gamer-stability-tag");
+    lowTag.hidden = !low;
+    lowTag.textContent = low ? `Nos piores momentos, ${game.fps_1pct_low} FPS` : "";
+    lowTag.className = `tag ${low && game.fps_1pct_low >= 55 ? "ok" : "warn"}`;
+    document.getElementById("btn-fps-admin").style.display = needsAdmin ? "" : "none";
 
     if (fpsOk && game.frame_time_ms) {
       fpsWaveHistory.push(Number(game.frame_time_ms) || 16.6);
@@ -137,142 +87,57 @@ async function pollGamerTelemetry() {
     }
     drawGamerFrametimeWave(game.frame_time_ms, Boolean(fpsOk));
 
-    // 3. GPU & VRAM Card
+    // Hardware
     const hw = data.hardware || {};
-    const gpuLoad = document.getElementById("gamer-gpu-load-display");
-    const gpuTemp = document.getElementById("gamer-gpu-temp-badge");
-    const gpuName = document.getElementById("gamer-gpu-shortname");
-    const gpuBar = document.getElementById("gamer-gpu-bar");
-    const vramUsed = document.getElementById("gamer-vram-used");
-    const vramTotal = document.getElementById("gamer-vram-total");
-    const vramPct = document.getElementById("gamer-vram-pct");
-    const vramBar = document.getElementById("gamer-vram-bar");
+    const gb = (mb) => fmtNum((mb || 0) / 1024);
+    setText("gamer-gpu-load-display", hw.gpu_load != null ? `${hw.gpu_load}%` : "--");
+    setBar("gamer-gpu-bar", hw.gpu_load);
+    setText("gamer-gpu-detail", hw.gpu_temp != null ? `${hw.gpu_temp} °C` : "Sem sensor de temperatura");
+    document.getElementById("gamer-gpu-detail").title = hw.gpu_name || "";
+    setText("gamer-vram-pct", hw.vram_total_mb ? `${Math.round(hw.vram_percent || 0)}%` : "--");
+    setBar("gamer-vram-bar", hw.vram_percent, usageTone(hw.vram_percent || 0, 90, 97));
+    setText("gamer-vram-detail", hw.vram_total_mb ? `${gb(hw.vram_used_mb)} de ${gb(hw.vram_total_mb)} GB` : "Sem leitura");
+    setText("gamer-cpu-load-display", `${Math.round(hw.cpu_load || 0)}%`);
+    setBar("gamer-cpu-bar", hw.cpu_load, usageTone(hw.cpu_load || 0, 75, 90));
+    setText("gamer-cpu-detail", [
+      hw.cpu_freq_mhz ? `${fmtNum(hw.cpu_freq_mhz, 0)} MHz` : "",
+      hw.board_temp != null ? `placa-mãe a ${hw.board_temp} °C` : ""
+    ].filter(Boolean).join(", ") || "Sem leitura");
+    setText("gamer-ram-pct", `${Math.round(hw.ram_percent || 0)}%`);
+    setBar("gamer-ram-bar", hw.ram_percent, usageTone(hw.ram_percent || 0, 78, 90));
+    setText("gamer-ram-detail", `${fmtNum(hw.ram_used_gb || 0)} de ${fmtNum(hw.ram_total_gb || 0)} GB`);
 
-    const gpuTxt = hw.gpu_load != null ? `${hw.gpu_load}%` : "--";
-    if (gpuLoad) gpuLoad.textContent = gpuTxt;
-    drawGamerGpuRing(hw.gpu_load || 0);
-    if (gpuTemp) {
-      const hasTemp = hw.gpu_temp != null;
-      gpuTemp.textContent = hasTemp ? `${hw.gpu_temp} °C` : "Sem sensor";
-      gpuTemp.title = hasTemp ? "" : "O Windows não informa a temperatura desta placa de vídeo";
-      gpuTemp.className = !hasTemp ? "badge badge-cyan" : hw.gpu_temp > 80 ? "badge badge-amber" : "badge badge-green";
-    }
-    if (gpuName && hw.gpu_name) {
-      gpuName.textContent = hw.gpu_name.length > 25 ? hw.gpu_name.slice(0, 22) + "..." : hw.gpu_name;
-      gpuName.title = hw.gpu_name;
-    }
-    if (gpuBar) gpuBar.style.width = `${Math.min(100, hw.gpu_load || 0)}%`;
-    if (vramUsed) vramUsed.textContent = hw.vram_used_mb || 0;
-    if (vramTotal) vramTotal.textContent = hw.vram_total_mb || 0;
-    if (vramPct) vramPct.textContent = `${hw.vram_percent || 0}%`;
-    if (vramBar) vramBar.style.width = `${Math.min(100, hw.vram_percent || 0)}%`;
-
-    // 4. CPU & RAM Card
-    const cpuLoad = document.getElementById("gamer-cpu-load-display");
-    const cpuTemp = document.getElementById("gamer-cpu-temp-badge");
-    const cpuFreq = document.getElementById("gamer-cpu-freq-display");
-    const cpuBar = document.getElementById("gamer-cpu-bar");
-    const ramUsed = document.getElementById("gamer-ram-used");
-    const ramTotal = document.getElementById("gamer-ram-total");
-    const ramPct = document.getElementById("gamer-ram-pct");
-    const ramGamerBar = document.getElementById("gamer-ram-bar");
-
-    if (cpuLoad) cpuLoad.textContent = `${hw.cpu_load || 0}%`;
-    if (cpuTemp) {
-      cpuTemp.hidden = hw.board_temp == null;
-      cpuTemp.textContent = `Placa-mãe ${hw.board_temp} °C`;
-      cpuTemp.title = "Sensor térmico da placa-mãe. O Windows não informa a temperatura do processador.";
-    }
-    if (cpuFreq) cpuFreq.textContent = hw.cpu_freq_mhz ? `${hw.cpu_freq_mhz} MHz` : "-- MHz";
-    if (cpuBar) cpuBar.style.width = `${Math.min(100, hw.cpu_load || 0)}%`;
-    if (ramUsed) ramUsed.textContent = hw.ram_used_gb || 0;
-    if (ramTotal) ramTotal.textContent = hw.ram_total_gb || 0;
-    if (ramPct) ramPct.textContent = `${hw.ram_percent || 0}%`;
-    if (ramGamerBar) ramGamerBar.style.width = `${Math.min(100, hw.ram_percent || 0)}%`;
-
-    // 5. Ping Card
+    // Ping
     const ping = data.ping || {};
-    const pingMain = document.getElementById("gamer-ping-main");
-    const pingValve = document.getElementById("ping-valve-val");
-    const pingAws = document.getElementById("ping-aws-val");
-    const pingCf = document.getElementById("ping-cf-val");
-    const pingStatus = document.getElementById("gamer-ping-status-badge");
+    [["valve", ping.valve_sp], ["aws", ping.aws_sp], ["cf", ping.cloudflare]].forEach(([id, ms]) => {
+      setText(`ping-${id}-val`, ms ? `${ms} ms` : ping.checked ? "Sem resposta" : "Medindo");
+      document.getElementById(`ping-${id}-dot`).className = ms ? (ms < 60 ? "ok" : ms < 100 ? "warn" : "bad") : ping.checked ? "bad" : "";
+    });
 
-    const fmtMs = (v) => (v ? `${v} ms` : ping.checked ? "sem resposta" : "medindo...");
-    const spPing = ping.main ?? null;
-    if (pingMain) pingMain.textContent = spPing ?? "--";
-    if (pingValve) pingValve.textContent = fmtMs(ping.valve_sp);
-    if (pingAws) pingAws.textContent = fmtMs(ping.aws_sp);
-    if (pingCf) pingCf.textContent = fmtMs(ping.cloudflare);
-
-    if (pingStatus) {
-      if (!ping.checked) {
-        pingStatus.textContent = "Medindo";
-        pingStatus.className = "badge badge-cyan";
-      } else if (spPing === null) {
-        pingStatus.textContent = "Sem resposta";
-        pingStatus.className = "badge badge-amber";
-      } else if (spPing < 30) {
-        pingStatus.textContent = "Excelente";
-        pingStatus.className = "badge badge-green";
-      } else if (spPing < 60) {
-        pingStatus.textContent = "Muito Bom";
-        pingStatus.className = "badge badge-cyan";
-      } else {
-        pingStatus.textContent = spPing < 100 ? "Normal" : "Alto";
-        pingStatus.className = "badge badge-amber";
-      }
-    }
-
-    // HUD preview strip
-    const hudPreview = document.getElementById("hud-preview-metrics");
-    if (hudPreview) {
-      const fpsStr = fpsOk ? `${game.fps_current}` : "--";
-      const ftStr = fpsOk && game.frame_time_ms ? `${game.frame_time_ms} ms` : "-- ms";
-      const pingStr = spPing !== null ? `${spPing} ms` : "-- ms";
-      hudPreview.textContent = `FPS ${fpsStr} • Frame ${ftStr} • GPU ${gpuTxt} • CPU ${hw.cpu_load || 0}% • Ping ${pingStr}`;
-    }
-
-    // 6. Overlay HUD button state
-    const btnHud = document.getElementById("btn-toggle-hud");
-    if (btnHud) {
-      if (data.hud_active) {
-        btnHud.innerHTML = `<span>■ Ocultar Overlay HUD</span>`;
-        btnHud.classList.remove("btn-secondary");
-        btnHud.classList.add("btn-danger");
-      } else {
-        btnHud.innerHTML = `<span>🪟 Ativar Overlay HUD</span>`;
-        btnHud.classList.remove("btn-danger");
-        btnHud.classList.add("btn-secondary");
-      }
-    }
-
+    document.getElementById("toggle-hud").checked = Boolean(data.hud_active);
   } catch (e) {
-    // silently catch to avoid spamming console
+    // Ignore transient polling errors
   } finally {
     isGamerTelemetryPolling = false;
   }
 }
 
 async function toggleFloatingGamerHUD() {
-  const btn = document.getElementById("btn-toggle-hud");
-  if (btn) btn.disabled = true;
+  const toggle = document.getElementById("toggle-hud");
+  toggle.disabled = true;
   try {
     const res = await fetch("/api/game-monitor/overlay/toggle", {
       method: "POST",
       headers: { "Content-Type": "application/json" }
     });
     const data = await res.json();
-    if (data.hud_active) {
-      showToast("Overlay HUD Flutuante ativado! Você pode clicar e arrastar a barra neon no topo da tela para onde preferir.", "success");
-    } else {
-      showToast("Overlay HUD Flutuante desativado.", "info");
-    }
-    await pollGamerTelemetry();
+    toggle.checked = Boolean(data.hud_active);
+    showToast(data.hud_active ? "Barra de FPS ligada. Arraste para onde preferir." : "Barra de FPS desligada.", data.hud_active ? "success" : "info");
   } catch (e) {
-    showToast("Erro ao alternar Overlay HUD.", "error");
+    toggle.checked = !toggle.checked;
+    showToast("Não foi possível mudar a barra de FPS.", "error");
   } finally {
-    if (btn) btn.disabled = false;
+    toggle.disabled = false;
   }
 }
 
@@ -286,22 +151,18 @@ async function optimizeActiveGameNow() {
     });
     const data = await res.json();
     if (data.success) {
-      showToast(data.message || "Turbo Gamer Ativado!", "success");
+      showToast(data.message || "PC preparado para o jogo.", "success");
       await pollGamerTelemetry();
       await pollMetrics();
       await loadHistoryStats();
     } else {
-      showToast(data.message || "Não foi possível aplicar Turbo Gamer.", "info");
+      showToast(data.message || "Nenhum jogo aberto para preparar.", "info");
     }
   } catch (e) {
-    showToast("Erro ao ativar Turbo Gamer.", "error");
+    showToast("Não foi possível preparar o jogo.", "error");
   } finally {
     if (btn) btn.disabled = false;
   }
-}
-
-function purgeStandbyListQuick() {
-  purgeStandbyNow();
 }
 
 async function loadGamerTweaks() {
@@ -310,12 +171,8 @@ async function loadGamerTweaks() {
     if (!res.ok) return;
     const data = await res.json();
     const chkMouse = document.getElementById("tweak-mouse-raw");
-    const chkBooster = document.getElementById("tweak-auto-booster");
     if (chkMouse && data.mouse_raw_input !== undefined) {
       chkMouse.checked = data.mouse_raw_input;
-    }
-    if (chkBooster && data.game_booster_active !== undefined) {
-      chkBooster.checked = data.game_booster_active;
     }
   } catch (e) {}
 }
@@ -329,7 +186,7 @@ async function toggleMouseRawInput(checked) {
     });
     const data = await res.json();
     if (data.success) {
-      showToast(checked ? "Precisão 1:1 do Mouse ativada (Sem aceleração Windows)!" : "Aceleração padrão do Windows restaurada.", "info");
+      showToast(checked ? "Aceleração do mouse desligada." : "Aceleração padrão do Windows restaurada.", "info");
     } else {
       showToast("Não foi possível alterar a aceleração do mouse.", "error");
     }
@@ -358,7 +215,7 @@ function fillHwSelect(select, items, detectedKey, detectedName) {
 async function loadGames() {
   if (!gamesState.loaded) {
     document.getElementById("games-grid").innerHTML =
-      `<div class="card" style="text-align:center; padding:40px; color:var(--text-secondary);"><span class="spinner"></span> Lendo o hardware do PC...</div>`;
+      loadingHtml("Lendo as peças do PC");
     try {
       const res = await fetch("/api/games/catalog");
       const cat = await res.json();
@@ -426,36 +283,20 @@ function renderGames() {
   const q = (document.getElementById("games-search").value || "").toLowerCase();
   const games = data.games.filter(g => !q || g.name.toLowerCase().includes(q) || g.genre.toLowerCase().includes(q));
   if (!games.length) {
-    grid.innerHTML = `<div class="card" style="text-align:center; padding:30px; color:var(--text-secondary);">Nenhum jogo encontrado para "${escapeHtml(q)}".</div>`;
+    grid.innerHTML = emptyHtml("Nenhum jogo encontrado", `Nada na lista com "${escapeHtml(q)}".`);
     return;
   }
 
-  const METER_MAX = 240;
+  const tones = { great: "ok", ok: "ok", warn: "warn", bad: "bad" };
   grid.innerHTML = games.map(g => {
-    const limit = g.bottleneck === "gpu" ? "Limitado pela placa de vídeo"
-      : g.bottleneck === "cpu" ? "Limitado pelo processador" : "";
     const range = g.fps_low === g.fps_high ? `Travado em ${g.fps} FPS` : `Entre ${g.fps_low} e ${g.fps_high} FPS`;
-    return `
-      <div class="card game-card">
-        <div class="game-top">
-          <div style="min-width:0;">
-            <div class="game-name" title="${escapeHtml(g.name)}">${escapeHtml(g.name)}</div>
-            <div class="game-genre">${escapeHtml(g.genre)}</div>
-          </div>
-          <span class="badge game-badge ${g.tone}">${escapeHtml(g.label)}</span>
-        </div>
-        <div class="game-fps"><b>${g.fps}</b><span>FPS</span></div>
-        <div class="game-range">${range}</div>
-        <div class="fps-meter" title="Marcas em 60 e 144 FPS">
-          <div class="fps-fill ${g.tone}" style="width:${Math.min(100, (g.fps / METER_MAX) * 100)}%"></div>
-          <i style="left:${(60 / METER_MAX) * 100}%"></i>
-          <i style="left:${(144 / METER_MAX) * 100}%"></i>
-        </div>
-        <div class="game-foot">
-          ${limit ? `<span>${limit}</span>` : ""}
-          ${g.notes.map(n => `<span class="game-note">${escapeHtml(n)}</span>`).join("")}
-        </div>
-      </div>`;
+    const limit = g.bottleneck === "gpu" ? ", limitado pela placa de vídeo"
+      : g.bottleneck === "cpu" ? ", limitado pelo processador" : "";
+    return rowHtml({
+      title: escapeHtml(g.name),
+      desc: [`${range}${limit}`, ...g.notes.map(escapeHtml)].join(". "),
+      right: `<span class="tag ${tones[g.tone] || ""}">${escapeHtml(g.label)}</span><span class="v">${g.fps} FPS</span>`
+    });
   }).join("");
 }
 

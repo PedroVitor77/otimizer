@@ -168,26 +168,26 @@ def _create_winforms_tray(form, icon_path: Path):
         menu.Items.Add(ToolStripSeparator())
 
         # Action: Otimizar RAM
-        item_ram = ToolStripMenuItem("⚡ Otimizar RAM Agora")
+        item_ram = ToolStripMenuItem("Liberar memória parada")
         item_ram.Click += lambda sender, args: _action_optimize_ram()
         menu.Items.Add(item_ram)
 
         # Action: Super Boost
-        item_boost = ToolStripMenuItem("🚀 Super Boost Rápido")
+        item_boost = ToolStripMenuItem("Manutenção rápida")
         item_boost.Click += lambda sender, args: _action_quick_boost()
         menu.Items.Add(item_boost)
 
         # Action: Modo Jogo
         from core.game_booster import booster
         is_game_on = booster.enabled
-        _game_mode_item = ToolStripMenuItem(f"🎮 Modo Jogo: {'Ativado' if is_game_on else 'Desativado'}")
+        _game_mode_item = ToolStripMenuItem(f"Preparar o PC para jogos: {'ligado' if is_game_on else 'desligado'}")
         _game_mode_item.Click += lambda sender, args: _action_toggle_game_mode()
         menu.Items.Add(_game_mode_item)
 
         menu.Items.Add(ToolStripSeparator())
 
         # Action: Sair
-        item_quit = ToolStripMenuItem("🚪 Fechar PulsePC (Sair)")
+        item_quit = ToolStripMenuItem("Encerrar o PulsePC")
         item_quit.Click += lambda sender, args: quit_app()
         menu.Items.Add(item_quit)
 
@@ -293,14 +293,14 @@ def _action_optimize_ram():
                 from System.Windows.Forms import ToolTipIcon
                 _tray_icon.ShowBalloonTip(
                     3000,
-                    "PulsePC - RAM Otimizada ⚡",
-                    f"Liberados {freed:.1f} MB de memória RAM!\nUso atual: {pct}%",
+                    "Memória liberada",
+                    f"{freed:.1f} MB de memória liberados.\nUso atual: {pct}%",
                     ToolTipIcon.Info,
                 )
         except Exception as e:
             if _tray_icon:
                 from System.Windows.Forms import ToolTipIcon
-                _tray_icon.ShowBalloonTip(3000, "PulsePC", f"Erro ao otimizar RAM: {e}", ToolTipIcon.Warning)
+                _tray_icon.ShowBalloonTip(3000, "PulsePC", f"Não foi possível liberar memória: {e}", ToolTipIcon.Warning)
 
     threading.Thread(target=_worker, daemon=True).start()
 
@@ -317,14 +317,14 @@ def _action_quick_boost():
                 from System.Windows.Forms import ToolTipIcon
                 _tray_icon.ShowBalloonTip(
                     3500,
-                    "PulsePC - Super Boost Concluído 🚀",
-                    f"Recuperados {cleaned_str} em disco e {freed_ram:.1f} MB de RAM liberados!",
+                    "Manutenção concluída",
+                    f"{cleaned_str} apagados do disco e {freed_ram:.1f} MB de memória liberados.",
                     ToolTipIcon.Info,
                 )
         except Exception as e:
             if _tray_icon:
                 from System.Windows.Forms import ToolTipIcon
-                _tray_icon.ShowBalloonTip(3000, "PulsePC", f"Erro no Super Boost: {e}", ToolTipIcon.Warning)
+                _tray_icon.ShowBalloonTip(3000, "PulsePC", f"Não foi possível concluir a manutenção: {e}", ToolTipIcon.Warning)
 
     threading.Thread(target=_worker, daemon=True).start()
 
@@ -338,14 +338,14 @@ def _action_toggle_game_mode():
         booster.set_enabled(new_state)
 
         if _game_mode_item:
-            _game_mode_item.Text = f"🎮 Modo Jogo: {'Ativado' if new_state else 'Desativado'}"
+            _game_mode_item.Text = f"Preparar o PC para jogos: {'ligado' if new_state else 'desligado'}"
 
         if _tray_icon:
             from System.Windows.Forms import ToolTipIcon
             msg = "O próximo jogo aberto ganha prioridade alta e plano de alto desempenho." if new_state else "Os jogos abertos não serão mais acelerados."
             _tray_icon.ShowBalloonTip(
                 2800,
-                f"Modo Jogo: {'ATIVADO 🎮' if new_state else 'DESATIVADO'}",
+                f"Preparar o PC para jogos: {'ligado' if new_state else 'desligado'}",
                 msg,
                 ToolTipIcon.Info,
             )

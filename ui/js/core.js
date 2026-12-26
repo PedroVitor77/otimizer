@@ -29,8 +29,6 @@
 const HISTORY_LEN = 90;
 const cpuHistory = [];
 const ramHistory = [];
-const gpuHistory = [];
-const batHistory = [];
 let currentProcesses = [];
 let currentPrograms = [];
 let hardwareSpecsData = null;
@@ -39,119 +37,166 @@ let lastDupGroups = [];
 let lastJunkScan = null;
 let isAdmin = null; // null until the first metrics poll answers
 
-const TAB_TITLES = {
-  "tab-dashboard": ["Painel", "Saúde do PC em tempo real"],
-  "tab-games": ["Central Gamer & FPS", "Monitor ao vivo de telemetria, taxa de quadros e ferramentas gamer"],
-  "tab-peripherals": ["Testes de Periféricos", "Mouse, teclado, controle, monitor e áudio em tempo real"],
-  "tab-cleaner": ["Limpeza", "Caches, temporários e restos de atualizações"],
-  "tab-large-files": ["Arquivos grandes", "O que mais ocupa espaço no disco"],
-  "tab-duplicates": ["Duplicados", "Cópias idênticas ocupando espaço em dobro"],
-  "tab-optimizer": ["Otimizar e Turbo", "Memória, energia, rede e ajustes do Windows"],
-  "tab-manager": ["Processos e apps", "O que está rodando, o que inicia com o Windows e o que está instalado"],
-  "tab-repair": ["Reparo e histórico", "Ferramentas do Windows, ficha técnica e ganhos acumulados"]
+// ================= NAVIGATION =================
+const ICONS = {
+  inicio: '<path d="M3 11l9-8 9 8M5 10v10h14V10"/>',
+  jogos: '<path d="M6 11h4M8 9v4M15 12h.01M18 10h.01"/><path d="M17.3 5H6.7a4 4 0 00-4 3.4L2 14.6a2.5 2.5 0 004.4 1.9L8 14h8l1.6 2.5a2.5 2.5 0 004.4-1.9l-.7-6.2a4 4 0 00-4-3.4z"/>',
+  testes: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>',
+  armazenamento: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+  desempenho: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>',
+  programas: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/>',
+  sistema: '<path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.8-3.8a6 6 0 01-8 8l-6.9 6.9a2.1 2.1 0 01-3-3l7-7a6 6 0 017.9-7.9z"/>',
+  config: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/>'
 };
+const svgIcon = (paths) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 
-// Navigation
-document.querySelectorAll(".nav-item").forEach(item => {
-  item.addEventListener("click", () => {
-    const tabId = item.getAttribute("data-tab");
-    switchTab(tabId);
-  });
+const testPage = (id, name, el) => ({
+  id, name, el, inner: true,
+  enter() { onPeripheralsSubTabChange(el); onPeripheralsTabEnter(); },
+  leave() { onPeripheralsTabLeave(); }
 });
 
-function switchTab(tabId) {
-  document.querySelectorAll(".nav-item").forEach(el => {
-    el.classList.toggle("active", el.getAttribute("data-tab") === tabId);
-  });
-  document.querySelectorAll(".tab-pane").forEach(el => {
-    el.classList.toggle("active", el.id === tabId);
-  });
-  const [title, sub] = TAB_TITLES[tabId] || ["PulsePC", ""];
-  document.getElementById("topbar-title").textContent = title;
-  document.getElementById("topbar-subtitle").textContent = sub;
+// Every screen of the app: `el` is the element shown, enter/leave run when it opens and closes.
+// `inner` screens open from the area's own list and get a back button instead of tabs.
+const AREAS = [
+  { id: "inicio", name: "Início", pages: [
+    { id: "inicio", el: "pg-inicio", enter() { requestAnimationFrame(pollMetrics); } }
+  ] },
+  { id: "jogos", name: "Jogos", pages: [
+    { id: "ao-vivo", name: "Ao vivo", el: "sub-gamer-monitor", enter() { pollGamerTelemetry(); loadGamerTweaks(); pollGameBoosterStatus(); } },
+    { id: "estimativa", name: "Estimativa de FPS", el: "sub-fps-estimator", enter() { loadGames(); } }
+  ] },
+  { id: "testes", name: "Testes e treino", pages: [
+    { id: "testes", el: "pg-testes" },
+    testPage("mouse", "Mouse", "sub-periph-mouse"),
+    testPage("teclado", "Teclado", "sub-periph-keyboard"),
+    testPage("controle", "Controle", "sub-periph-gamepad"),
+    testPage("monitor", "Monitor e áudio", "sub-periph-display-audio"),
+    { id: "mira", name: "Treino de mira", el: "sub-aim-trainer", inner: true, enter() { onAimTrainerEnter(); }, leave() { onAimTrainerLeave(); } },
+    { id: "sensibilidade", name: "Conversor de sensibilidade", el: "pg-sensibilidade", inner: true, enter() { onSensitivityEnter(); } }
+  ] },
+  { id: "armazenamento", name: "Armazenamento", pages: [
+    { id: "limpeza", name: "Limpeza", el: "pg-limpeza", enter() { if (!lastJunkScan) scanJunkFiles(); } },
+    { id: "grandes", name: "Arquivos grandes", el: "pg-grandes" },
+    { id: "duplicados", name: "Duplicados", el: "pg-duplicados" },
+    { id: "projetos", name: "Projetos de programação", el: "pg-projetos" }
+  ] },
+  { id: "desempenho", name: "Desempenho", pages: [
+    { id: "processos", name: "Processos", el: "pg-processos", enter() { loadProcesses(); } },
+    { id: "inicializacao", name: "Inicialização", el: "pg-inicializacao", enter() { loadStartupItems(); } },
+    { id: "ajustes", name: "Ajustes do Windows", el: "pg-ajustes", enter() { loadWindowsTweaks(); } },
+    { id: "memoria", name: "Memória e energia", el: "pg-memoria", enter() { loadPowerPlans(); } },
+    { id: "rede", name: "Rede", el: "pg-rede", enter() { testPingOnly(); } },
+    { id: "benchmark", name: "Benchmark", el: "pg-benchmark", enter() { loadBenchmarkData(); } }
+  ] },
+  { id: "programas", name: "Programas", pages: [
+    { id: "instalados", name: "Instalados", el: "pg-instalados", enter() { loadInstalledPrograms(); } },
+    { id: "atualizacoes", name: "Atualizações", el: "pg-atualizacoes", enter() { loadSoftwareUpdates(); } },
+    { id: "sobras", name: "Sobras", el: "pg-sobras", enter() { loadInstalledPrograms(); } }
+  ] },
+  { id: "sistema", name: "Sistema", pages: [
+    { id: "reparo", name: "Reparo", el: "pg-reparo" },
+    { id: "ficha", name: "Ficha técnica", el: "pg-ficha", enter() { loadHardwareSpecs(); } },
+    { id: "historico", name: "Histórico", el: "pg-historico", enter() { loadHistoryStats(); } },
+    { id: "bateria", name: "Bateria", el: "pg-bateria", hidden: true, enter() { loadBatteryHealth(); } } // shown on laptops
+  ] },
+  { id: "config", name: "Configurações", pages: [
+    { id: "config", el: "pg-config", enter() { loadTraySetting(); } }
+  ] }
+];
+const PAGES = {};
+AREAS.forEach(area => area.pages.forEach(page => { page.area = area; PAGES[page.id] = page; }));
 
-  if (tabId !== "tab-peripherals" && typeof onPeripheralsTabLeave === "function") {
-    onPeripheralsTabLeave();
-  }
-  if (tabId !== "tab-games" && typeof onAimTrainerLeave === "function") {
-    onAimTrainerLeave();
-  }
+let currentPage = null;
+const isPageOpen = (id) => Boolean(currentPage) && currentPage.id === id;
 
-  // Lazy load tab data when switching
-  if (tabId === "tab-optimizer") {
-    loadWindowsTweaks();
-    testPingOnly();
-    pollGameBoosterStatus();
-    loadBenchmarkData();
-  } else if (tabId === "tab-games") {
-    pollGamerTelemetry();
-    loadGamerTweaks();
-    const est = document.getElementById("sub-fps-estimator");
-    const aim = document.getElementById("sub-aim-trainer");
-    if (est && est.style.display !== "none") {
-      loadGames();
-    } else if (aim && aim.style.display !== "none" && typeof onAimTrainerEnter === "function") {
-      onAimTrainerEnter();
-    }
-  } else if (tabId === "tab-peripherals") {
-    if (typeof onPeripheralsTabEnter === "function") onPeripheralsTabEnter();
-  } else if (tabId === "tab-manager") {
-    loadProcesses();
-  } else if (tabId === "tab-repair") {
-    loadHardwareSpecs();
-    loadBatteryHealth();
-    loadHistoryStats();
+function renderNav() {
+  const logo = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>';
+  document.getElementById("nav").innerHTML = `<div class="brand">${logo}<span>PulsePC</span></div>` + AREAS.map(a =>
+    `${a.id === "config" ? '<span class="gap"></span>' : ""}<button data-area="${a.id}" title="${a.name}">${svgIcon(ICONS[a.id])}<span>${a.name}</span>${a.id === "programas" ? '<span class="count" id="nav-updates-count" hidden></span>' : ""}</button>`
+  ).join("");
+}
+
+function renderTabs() {
+  const tabs = document.getElementById("tabs");
+  const pages = currentPage.area.pages.filter(p => !p.hidden && !p.inner);
+  tabs.hidden = currentPage.inner || pages.length < 2;
+  tabs.innerHTML = pages.map(p => `<button data-page="${p.id}">${p.name}</button>`).join("");
+}
+
+function goTo(pageId) {
+  const page = PAGES[pageId];
+  if (!page || page === currentPage) return;
+  const areaChanged = !currentPage || currentPage.area !== page.area || Boolean(currentPage.inner) !== Boolean(page.inner);
+  if (currentPage && currentPage.leave) currentPage.leave();
+  currentPage = page;
+
+  document.querySelectorAll(".page").forEach(el => el.classList.toggle("active", el.id === page.el));
+  document.querySelectorAll("#nav [data-area]").forEach(b => {
+    if (b.dataset.area === page.area.id) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+  if (areaChanged) renderTabs();
+  document.querySelectorAll("#tabs button").forEach(b => {
+    if (b.dataset.page === page.id) {
+      b.setAttribute("aria-current", "page");
+      b.scrollIntoView({ block: "nearest", inline: "nearest" });
+    } else b.removeAttribute("aria-current");
+  });
+  document.getElementById("page-title").textContent = page.inner ? page.name : page.area.name;
+  document.getElementById("page-back").hidden = !page.inner;
+  document.getElementById("page-back-label").textContent = page.area.name;
+  document.getElementById("view").scrollTop = 0;
+  if (page.enter) page.enter();
+}
+
+function setPageHidden(pageId, hidden) {
+  const page = PAGES[pageId];
+  if (Boolean(page.hidden) === hidden) return;
+  page.hidden = hidden;
+  if (currentPage && currentPage.area === page.area) {
+    const open = currentPage;
+    renderTabs();
+    const btn = document.querySelector(`#tabs [data-page="${open.id}"]`);
+    if (btn) btn.setAttribute("aria-current", "page");
   }
 }
 
-function switchPeripheralsSubTab(subId, btnEl) {
-  ["sub-periph-mouse", "sub-periph-keyboard", "sub-periph-gamepad", "sub-periph-display-audio"].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.style.display = id === subId ? "block" : "none";
-  });
-  document.querySelectorAll("#tab-peripherals .sub-nav-btn").forEach(b => b.classList.remove("active"));
-  if (btnEl) btnEl.classList.add("active");
-  if (typeof onPeripheralsSubTabChange === "function") {
-    onPeripheralsSubTabChange(subId);
-  }
+function setUpdatesCount(n) {
+  const el = document.getElementById("nav-updates-count");
+  el.textContent = n;
+  el.hidden = !n;
+  el.setAttribute("aria-label", `${n} atualizações`);
+  pendingProgramUpdates = n;
 }
+let pendingProgramUpdates = 0;
 
-function switchGamesSubTab(subId, btnEl) {
-  ["sub-gamer-monitor", "sub-fps-estimator", "sub-aim-trainer"].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.style.display = id === subId ? "block" : "none";
-  });
-  if (btnEl && btnEl.parentElement) {
-    btnEl.parentElement.querySelectorAll(".sub-nav-btn").forEach(b => b.classList.remove("active"));
-    btnEl.classList.add("active");
-  }
+document.getElementById("nav").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-area]");
+  if (btn) goTo(AREAS.find(a => a.id === btn.dataset.area).pages[0].id);
+});
+document.getElementById("tabs").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-page]");
+  if (btn) goTo(btn.dataset.page);
+});
+document.getElementById("page-back").addEventListener("click", () => goTo(currentPage.area.pages[0].id));
+renderNav();
 
-  if (subId !== "sub-aim-trainer" && typeof onAimTrainerLeave === "function") {
-    onAimTrainerLeave();
-  }
-
-  if (subId === "sub-gamer-monitor") {
-    pollGamerTelemetry();
-    loadGamerTweaks();
-  } else if (subId === "sub-fps-estimator") {
-    loadGames();
-  } else if (subId === "sub-aim-trainer") {
-    if (typeof onAimTrainerEnter === "function") onAimTrainerEnter();
-  }
+// ================= LIST ROWS =================
+// Builds one line of a .list. title, desc and right are HTML: callers escape what comes from the PC.
+function rowHtml({ title, desc = "", right = "", dot = "", left = "", tag = "div", cls = "" }) {
+  return `<${tag} class="row ${cls}">${left}${dot ? `<i class="${dot}"></i>` : ""}<span class="t"><b>${title}</b>${desc ? `<span class="d">${desc}</span>` : ""}</span>${right}</${tag}>`;
 }
+const emptyHtml = (title, text = "") => `<div class="empty">${title ? `<b>${title}</b>` : ""}${text}</div>`;
+const loadingHtml = (text) => `<div class="empty"><span class="spinner"></span> ${text}</div>`;
+const usageTone = (pct, warn, bad) => (pct >= bad ? "bad" : pct >= warn ? "warn" : "");
+const fmtNum = (n, digits = 1) => Number(n).toLocaleString("pt-BR", { maximumFractionDigits: digits });
 
-function switchManagerSubTab(subId, btnEl) {
-  ["sub-processes", "sub-startup", "sub-programs", "sub-upgrades"].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.style.display = id === subId ? "block" : "none";
-  });
-  document.querySelectorAll("#tab-manager .sub-nav-btn").forEach(b => b.classList.remove("active"));
-  if (btnEl) btnEl.classList.add("active");
-
-  if (subId === "sub-processes") loadProcesses();
-  if (subId === "sub-startup") loadStartupItems();
-  if (subId === "sub-programs") loadInstalledPrograms();
-  if (subId === "sub-upgrades") loadSoftwareUpdates();
+function setBar(id, pct, tone = "") {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.style.width = `${Math.max(0, Math.min(100, Number(pct) || 0))}%`;
+  el.className = tone;
 }
 
 // Toast Notification
@@ -196,90 +241,6 @@ function setupCanvas(canvas) {
   return { ctx, w, h };
 }
 
-function scoreColor(score) {
-  if (score < 55) return "var(--bad)";
-  if (score < 75) return "var(--warn)";
-  return "var(--lime)";
-}
-
-// Draws one rounded arc with a glow; value is 0..100 of a full turn.
-function drawArc(ctx, cx, cy, radius, width, value, color, track) {
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-  ctx.strokeStyle = track;
-  ctx.lineWidth = width;
-  ctx.stroke();
-
-  const v = Math.max(0, Math.min(100, value));
-  if (v <= 0) return;
-  const start = -Math.PI / 2;
-  ctx.save();
-  ctx.shadowColor = color;
-  ctx.shadowBlur = 14;
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius, start, start + Math.PI * 2 * (v / 100));
-  ctx.strokeStyle = color;
-  ctx.lineCap = "round";
-  ctx.lineWidth = width;
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawScoreRing(score) {
-  const canvas = document.getElementById("scoreRingCanvas");
-  if (!canvas) return;
-  const c = setupCanvas(canvas);
-  if (!c) return;
-  const { ctx, w, h } = c;
-  ctx.clearRect(0, 0, w, h);
-
-  const cx = w / 2;
-  const cy = h / 2;
-  const r = Math.min(w, h) / 2 - 14;
-  const clamped = Math.max(0, Math.min(100, Number(score) || 0));
-
-  // Subtle radial outer tick ring for precision gauge look
-  const totalTicks = 40;
-  for (let i = 0; i < totalTicks; i++) {
-    const ang = -Math.PI / 2 + (i / totalTicks) * Math.PI * 2;
-    const activeTick = (i / totalTicks) * 100 <= clamped;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(ang) * (r + 9), cy + Math.sin(ang) * (r + 9));
-    ctx.lineTo(cx + Math.cos(ang) * (r + 12), cy + Math.sin(ang) * (r + 12));
-    ctx.strokeStyle = activeTick
-      ? (clamped < 55 ? cssVar("--bad") : clamped < 75 ? cssVar("--warn") : "rgba(155, 226, 45, 0.72)")
-      : "rgba(255, 255, 255, 0.08)";
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-  }
-
-  let strokeColor = cssVar("--bad");
-  if (clamped >= 75) {
-    const grad = ctx.createLinearGradient(0, h, w, 0);
-    grad.addColorStop(0, cssVar("--cyan") || "#38BDF8");
-    grad.addColorStop(1, cssVar("--lime") || "#9BE22D");
-    strokeColor = grad;
-  } else if (clamped >= 55) {
-    strokeColor = cssVar("--warn");
-  }
-  drawArc(ctx, cx, cy, r, 13, clamped, strokeColor, cssVar("--track"));
-}
-
-// Concentric rings like an activity tracker: CPU outside, RAM in the middle, main disk inside.
-function drawRings(cpu, ram, disk) {
-  const canvas = document.getElementById("ringsCanvas");
-  if (!canvas) return;
-  const c = setupCanvas(canvas);
-  if (!c) return;
-  const { ctx, w, h } = c;
-  ctx.clearRect(0, 0, w, h);
-  const r0 = Math.min(w, h) / 2 - 12;
-  const track = cssVar("--track");
-  drawArc(ctx, w / 2, h / 2, r0, 13, cpu, cssVar("--lime"), track);
-  drawArc(ctx, w / 2, h / 2, r0 - 19, 13, ram, cssVar("--lime-2"), track);
-  drawArc(ctx, w / 2, h / 2, r0 - 38, 13, disk, cssVar("--lime-3"), track);
-}
-
 // Live chart: CPU (lime, filled, with markers) and RAM (soft line) over the last ~2 minutes.
 function drawStrip() {
   const canvas = document.getElementById("stripCanvas");
@@ -294,19 +255,17 @@ function drawStrip() {
   const yOf = (v) => padT + (1 - Math.min(100, Math.max(0, v)) / 100) * (h - padT - padB);
 
   // Grid and axis labels
-  ctx.font = "600 11px Manrope, 'Segoe UI', sans-serif";
+  ctx.font = "600 12px Manrope, 'Segoe UI', sans-serif";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
-  [0, 25, 50, 75, 100].forEach(v => {
+  [0, 50, 100].forEach(v => {
     const y = yOf(v);
     ctx.strokeStyle = cssVar("--grid");
     ctx.lineWidth = 1;
-    ctx.setLineDash([3, 5]);
     ctx.beginPath();
     ctx.moveTo(padL, y);
     ctx.lineTo(w - padR, y);
     ctx.stroke();
-    ctx.setLineDash([]);
     ctx.fillStyle = cssVar("--ink-3");
     ctx.fillText(`${v}`, padL - 10, y);
   });
@@ -337,103 +296,25 @@ function drawStrip() {
       ctx.fillStyle = g;
       ctx.fill();
     }
-    ctx.save();
-    if (fill) {
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 10;
-    }
     ctx.beginPath();
     trace();
     ctx.strokeStyle = color;
     ctx.lineWidth = width;
     ctx.lineJoin = "round";
     ctx.stroke();
-    ctx.restore();
 
     if (markers) {
-      ctx.fillStyle = color;
-      for (let i = pts.length - 1; i >= 0; i -= 12) {
-        ctx.beginPath();
-        ctx.arc(pts[i].x, pts[i].y, 3, 0, Math.PI * 2);
-        ctx.fill();
-      }
       const lp = pts[pts.length - 1];
       ctx.beginPath();
-      ctx.arc(lp.x, lp.y, 6, 0, Math.PI * 2);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.stroke();
+      ctx.arc(lp.x, lp.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
     }
   };
 
   plot(ramHistory, cssVar("--cyan") || cssVar("--ram-line") || "#38BDF8", 2.0, false, false);
   plot(cpuHistory, cssVar("--lime"), 2.4, true, true);
 }
-
-// Lightweight inline sparkline for Hero KPI tiles
-function drawMiniSparkline(canvasId, data, color, maxVal = 100) {
-  const canvas = document.getElementById(canvasId);
-  if (!canvas || !data || data.length < 2) return;
-  const c = setupCanvas(canvas);
-  if (!c) return;
-  const { ctx, w, h } = c;
-  ctx.clearRect(0, 0, w, h);
-
-  const pad = 2;
-  const pts = data.map((v, i) => ({
-    x: (i / Math.max(1, data.length - 1)) * (w - pad * 2) + pad,
-    y: h - pad - (Math.max(0, Math.min(maxVal, v)) / maxVal) * (h - pad * 2)
-  }));
-
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
-  for (let i = 1; i < pts.length; i++) {
-    ctx.lineTo(pts[i].x, pts[i].y);
-  }
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.8;
-  ctx.lineJoin = "round";
-  ctx.stroke();
-
-  ctx.lineTo(pts[pts.length - 1].x, h);
-  ctx.lineTo(pts[0].x, h);
-  ctx.closePath();
-  ctx.fillStyle = color.startsWith("#") ? `${color}22` : "rgba(155, 226, 45, 0.14)";
-  ctx.fill();
-}
-
-function loadLevel(pct) {
-  if (pct >= 85) return ["Alto", "bad"];
-  if (pct >= 65) return ["Moderado", "warn"];
-  return ["Tranquilo", "ok"];
-}
-
-function setTile(id, pct) {
-  document.getElementById(id).textContent = Math.round(pct);
-  const [label, tone] = loadLevel(pct);
-  const st = document.getElementById(`${id}-st`);
-  st.textContent = label;
-  st.className = `tile-status ${tone}`;
-}
-
-function greeting() {
-  const h = new Date().getHours();
-  return h < 12 ? "Bom dia" : h < 18 ? "Boa tarde" : "Boa noite";
-}
-
-const HERO_SUB = {
-  "Excelente": "Tudo rodando bem. Nenhum gargalo sério no momento.",
-  "Bom": "O PC está bem, com alguns pontos para acompanhar.",
-  "Atenção": "Alguns recursos estão no limite. Veja o diagnóstico ao lado.",
-  "Crítico": "O sistema está sobrecarregado. Comece pelo diagnóstico ao lado."
-};
-
-const ALERT_ICONS = {
-  critical: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/>',
-  warning: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>',
-  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
-  healthy: '<path d="M20 6L9 17l-5-5"/>'
-};
 
 let _metricsPollingInFlight = false;
 
@@ -508,6 +389,11 @@ function applyAdminState() {
   document.querySelectorAll(".admin-only-note").forEach(el => {
     el.hidden = isAdmin !== false;
   });
+  document.getElementById("admin-status-text").textContent = isAdmin
+    ? "Reparo e limpeza do sistema estão liberados."
+    : "Desligado. É necessário para reparo, FPS ao vivo e limpeza do sistema.";
+  document.getElementById("admin-status-tag").hidden = !isAdmin;
+  document.getElementById("btn-elevate").style.display = isAdmin ? "none" : "";
 }
 
 // ================= CONFIRMATION DIALOG =================
@@ -564,21 +450,19 @@ document.getElementById("modal-backdrop").addEventListener("mousedown", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-    if (typeof isKeyboardTesterCapturing === "function" && isKeyboardTesterCapturing()) {
-      return;
-    }
+    if (isKeyboardTesterCapturing() || modalResolve) return;
     e.preventDefault();
-    const cmdModal = document.getElementById("cmd-modal-backdrop");
-    if (cmdModal && cmdModal.hidden) openCommandPalette();
-    else closeCommandPalette();
+    searchInput.focus();
+    searchInput.select();
     return;
   }
-  const cmdModal = document.getElementById("cmd-modal-backdrop");
-  if (cmdModal && !cmdModal.hidden) {
-    handleCommandPaletteKey(e);
+  if (!modalResolve) {
+    if (e.key === "Escape") {
+      closeBoostProcessModal();
+      closeLeftoversModal();
+    }
     return;
   }
-  if (!modalResolve) return;
   if (e.key === "Escape") {
     e.preventDefault();
     closeModal(false);
@@ -592,120 +476,113 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// ================= Quick Command Palette (Ctrl+K) =================
-const COMMAND_PALETTE_ITEMS = [
-  { title: "Painel", desc: "Saúde do PC, CPU, RAM, GPU e discos em tempo real", tag: "Aba", run: () => switchTab("tab-dashboard") },
-  { title: "Jogos e FPS", desc: "Monitor gamer ao vivo, frametime, GPU e ping até São Paulo", tag: "Aba", run: () => switchTab("tab-games") },
-  { title: "Testes de Periféricos", desc: "Mouse, teclado, controle, monitor e áudio", tag: "Aba", run: () => switchTab("tab-peripherals") },
-  { title: "Testar Mouse (Polling Rate & Double-Click)", desc: "Medir Hz, clique duplo, tempo de reação e CPS", tag: "Teste", run: () => { switchTab("tab-peripherals"); switchPeripheralsSubTab("sub-periph-mouse", document.getElementById("btn-sub-periph-mouse")); } },
-  { title: "Testar Teclado (NKRO & Chattering)", desc: "Layout ABNT2/ANSI, anti-ghosting e duplo disparo", tag: "Teste", run: () => { switchTab("tab-peripherals"); switchPeripheralsSubTab("sub-periph-keyboard", document.getElementById("btn-sub-periph-keyboard")); } },
-  { title: "Testar Controle / Gamepad (Stick Drift)", desc: "Analógicos X/Y, gatilhos, botões e vibração", tag: "Teste", run: () => { switchTab("tab-peripherals"); switchPeripheralsSubTab("sub-periph-gamepad", document.getElementById("btn-sub-periph-gamepad")); } },
-  { title: "Testar Monitor & Áudio (Dead Pixel / Estéreo)", desc: "Dead pixel em tela cheia, Hz, ghosting, som L/R e mic", tag: "Teste", run: () => { switchTab("tab-peripherals"); switchPeripheralsSubTab("sub-periph-display-audio", document.getElementById("btn-sub-periph-display")); } },
-  { title: "Limpeza", desc: "Caches, temporários e resíduos de atualização", tag: "Aba", run: () => switchTab("tab-cleaner") },
-  { title: "Arquivos grandes", desc: "Encontrar arquivos que mais consomem espaço", tag: "Aba", run: () => switchTab("tab-large-files") },
-  { title: "Duplicados", desc: "Localizar cópias idênticas para liberar disco", tag: "Aba", run: () => switchTab("tab-duplicates") },
-  { title: "Otimizar e Turbo", desc: "RAM, energia, rede, benchmark e tweaks do Windows", tag: "Aba", run: () => switchTab("tab-optimizer") },
-  { title: "Processos e apps", desc: "Gerenciar processos, inicialização e aplicativos", tag: "Aba", run: () => switchTab("tab-manager") },
-  { title: "Reparo e histórico", desc: "SFC/DISM, ficha técnica, bateria e ganhos totais", tag: "Aba", run: () => switchTab("tab-repair") },
-  { title: "Otimização rápida (Super Boost)", desc: "Limpar memória e aplicar otimização imediata", tag: "Ação", run: () => typeof runQuickBoost === "function" && runQuickBoost() },
-  { title: "Purga de Memória Standby", desc: "Liberar cache standby da RAM sem reiniciar", tag: "Ação", run: () => typeof purgeStandbyListQuick === "function" && purgeStandbyListQuick() },
-  { title: "Ativar / Ocultar Overlay HUD", desc: "Alternar barra flutuante gamer no topo da tela", tag: "Ação", run: () => typeof toggleFloatingGamerHUD === "function" && toggleFloatingGamerHUD() },
-  { title: "Calculadora & Estimativa de FPS", desc: "Simular FPS estimado por placa de vídeo e CPU", tag: "Gamer", run: () => { switchTab("tab-games"); switchGamesSubTab("sub-fps-estimator", document.getElementById("btn-sub-fps-estimator")); } },
-  { title: "Aim Trainer (Treino de Mira)", desc: "Grid, Precisão, Flick, Spider, Track e Sobrevivência com patentes e mapa de cliques", tag: "Gamer", run: () => { switchTab("tab-games"); switchGamesSubTab("sub-aim-trainer", document.getElementById("btn-sub-aim-trainer")); } }
+// ================= SEARCH (Ctrl+K) =================
+const SEARCH_ITEMS = [
+  ["inicio", "Início", "Saúde do PC e o que resolver", "painel alertas processador memória uso"],
+  ["ao-vivo", "FPS ao vivo", "Quadros por segundo do jogo aberto", "frametime tempo de quadro jogos monitor"],
+  ["ao-vivo", "Preparar o PC quando um jogo abrir", "Prioridade alta e plano de desempenho", "game booster turbo automático"],
+  ["ao-vivo", "Mostrar FPS por cima do jogo", "Barra pequena no topo da tela", "overlay hud contador"],
+  ["ao-vivo", "Mouse sem aceleração", "O cursor anda igual em qualquer velocidade", "precisão 1:1 raw input lag"],
+  ["ao-vivo", "Ping até São Paulo", "Valve, Amazon e Cloudflare", "latência lag internet servidor"],
+  ["estimativa", "Estimativa de FPS", "Quanto cada jogo deve rodar no seu PC", "calculadora upgrade placa de vídeo simular"],
+  ["mouse", "Testar mouse", "Taxa de leitura, clique duplo, reação e cliques", "polling hz double click cps"],
+  ["teclado", "Testar teclado", "Teclas que falham ou disparam duas vezes", "ghosting nkro chattering digitação wpm"],
+  ["controle", "Testar controle", "Analógico que anda sozinho, gatilhos e vibração", "gamepad stick drift xbox playstation"],
+  ["monitor", "Testar monitor", "Pixel morto, frequência e rastro", "dead pixel hz ghosting tela"],
+  ["monitor", "Testar som e microfone", "Canal esquerdo e direito, volume de entrada", "áudio fone caixa"],
+  ["mira", "Treino de mira", "Seis modos com recorde e mapa de cliques", "aim trainer grid flick track"],
+  ["sensibilidade", "Conversor de sensibilidade", "Leva sua sensibilidade de um jogo para outro", "edpi dpi cm 360 valorant cs2"],
+  ["limpeza", "Limpeza", "Temporários, caches e Lixeira", "lixo cache shaders navegador espaço"],
+  ["grandes", "Arquivos grandes", "O que mais ocupa espaço em cada disco", "disco cheio pastas"],
+  ["duplicados", "Duplicados", "Cópias idênticas do mesmo arquivo", "repetidos fotos"],
+  ["projetos", "Projetos de programação", "Pastas node_modules paradas", "dev npm"],
+  ["processos", "Processos", "O que está usando memória e processador", "encerrar travado lento gerenciador"],
+  ["inicializacao", "Inicialização", "O que abre junto com o Windows", "boot iniciar ligar"],
+  ["ajustes", "Ajustes do Windows", "Gravação de jogos, transparência, menus e sugestões", "tweaks game dvr efeitos visuais anúncios"],
+  ["memoria", "Plano de energia", "Equilibrado ou alto desempenho", "bateria turbo cpu"],
+  ["memoria", "Liberar memória parada", "Alívio quando a memória está cheia", "ram standby list purga"],
+  ["rede", "Ping e cache DNS", "Mede a conexão e resolve sites que não abrem", "internet latência"],
+  ["benchmark", "Benchmark", "PulseScore do processador, memória e disco", "teste nota desempenho"],
+  ["instalados", "Desinstalar programa", "Lista do que está instalado", "remover aplicativo"],
+  ["atualizacoes", "Atualizar programas", "Versões novas do que está instalado", "winget atualização"],
+  ["sobras", "Sobras de programas", "Entradas do que já saiu do disco", "deep clean registro fantasma órfão"],
+  ["reparo", "Reparar o Windows", "Arquivos corrompidos e erros de disco", "sfc dism chkdsk"],
+  ["reparo", "Ponto de restauração", "Faça antes de mudar algo importante", "backup voltar"],
+  ["ficha", "Ficha técnica", "Peças do PC e saúde dos discos", "hardware smart ssd placa-mãe bios"],
+  ["historico", "Histórico", "O que o PulsePC já fez e liberou", "registro ações total"],
+  ["bateria", "Bateria", "Desgaste, ciclos e autonomia", "notebook saúde"],
+  ["config", "Continuar na bandeja", "Ao fechar a janela", "segundo plano minimizar fechar"],
+  ["config", "Modo administrador", "Necessário para reparo e limpeza do sistema", "elevar permissão"],
+  ["config", "Versão do PulsePC", "Procurar atualização do app", "atualizar update"]
 ];
+const foldText = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const searchInput = document.getElementById("search-input");
+const searchBox = document.getElementById("search-hits");
+let searchHits = [];
+let searchIndex = 0;
 
-let cmdFiltered = COMMAND_PALETTE_ITEMS.slice();
-let cmdSelectedIndex = 0;
-
-function renderCommandPaletteList() {
-  const listEl = document.getElementById("cmd-palette-list");
-  if (!listEl) return;
-  if (!cmdFiltered.length) {
-    listEl.innerHTML = `<li class="cmd-empty">Nenhum comando encontrado.</li>`;
-    return;
-  }
-  cmdSelectedIndex = Math.max(0, Math.min(cmdSelectedIndex, cmdFiltered.length - 1));
-  listEl.innerHTML = cmdFiltered.map((item, idx) => `
-    <li class="cmd-item ${idx === cmdSelectedIndex ? "selected" : ""}" data-cmd-idx="${idx}">
-      <div>
-        <div class="cmd-item-title">${escapeHtml(item.title)}</div>
-        <div class="cmd-item-desc">${escapeHtml(item.desc)}</div>
-      </div>
-      <span class="cmd-item-tag">${escapeHtml(item.tag)}</span>
-    </li>
-  `).join("");
-  listEl.querySelectorAll(".cmd-item").forEach(li => {
-    li.addEventListener("click", () => {
-      const idx = Number(li.getAttribute("data-cmd-idx"));
-      executeCommandItem(idx);
-    });
-  });
+function renderSearch() {
+  const terms = foldText(searchInput.value.trim()).split(/\s+/).filter(Boolean);
+  searchHits = SEARCH_ITEMS
+    .filter(([page]) => !PAGES[page].hidden)
+    .map(([page, name, desc, extra]) => ({ page, name, desc, title: foldText(name), all: foldText(`${name} ${desc} ${extra} ${PAGES[page].area.name}`) }))
+    .filter(it => terms.every(t => it.all.includes(t)))
+    .sort((a, b) => terms.every(t => b.title.includes(t)) - terms.every(t => a.title.includes(t)))
+    .slice(0, 8);
+  searchIndex = 0;
+  searchBox.innerHTML = searchHits.length
+    ? searchHits.map((it, i) => {
+        const p = PAGES[it.page];
+        const where = p.name && p.name !== it.name ? `${p.area.name}, ${p.name}` : p.area.name;
+        return `<div role="option" id="hit-${i}" data-i="${i}" aria-selected="${i === 0}">${escapeHtml(it.name)}<small>${escapeHtml(it.desc)}. Em ${escapeHtml(where)}.</small></div>`;
+      }).join("")
+    : "<p>Nada encontrado. Tente \"ping\", \"memória\" ou \"mira\".</p>";
+  setSearchOpen(true);
 }
 
-function executeCommandItem(idx) {
-  const item = cmdFiltered[idx];
-  closeCommandPalette();
-  if (item && typeof item.run === "function") item.run();
+function setSearchOpen(open) {
+  searchBox.hidden = !open;
+  searchInput.setAttribute("aria-expanded", String(open));
+  if (open && searchHits.length) searchInput.setAttribute("aria-activedescendant", `hit-${searchIndex}`);
+  else searchInput.removeAttribute("aria-activedescendant");
 }
 
-function openCommandPalette() {
-  const backdrop = document.getElementById("cmd-modal-backdrop");
-  const input = document.getElementById("cmd-palette-input");
-  if (!backdrop || !input) return;
-  cmdFiltered = COMMAND_PALETTE_ITEMS.slice();
-  cmdSelectedIndex = 0;
-  input.value = "";
-  backdrop.hidden = false;
-  renderCommandPaletteList();
-  setTimeout(() => input.focus(), 10);
+function closeSearch() {
+  searchInput.value = "";
+  setSearchOpen(false);
+  searchInput.blur();
 }
 
-function closeCommandPalette() {
-  const backdrop = document.getElementById("cmd-modal-backdrop");
-  if (backdrop) backdrop.hidden = true;
+function openSearchHit(i) {
+  const hit = searchHits[i];
+  if (!hit) return;
+  closeSearch();
+  goTo(hit.page);
 }
 
-function handleCommandPaletteKey(e) {
+searchInput.addEventListener("input", renderSearch);
+searchInput.addEventListener("focus", renderSearch);
+searchInput.addEventListener("blur", () => setSearchOpen(false));
+searchInput.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     e.preventDefault();
-    closeCommandPalette();
-  } else if (e.key === "ArrowDown") {
-    e.preventDefault();
-    if (cmdFiltered.length) {
-      cmdSelectedIndex = (cmdSelectedIndex + 1) % cmdFiltered.length;
-      renderCommandPaletteList();
-    }
-  } else if (e.key === "ArrowUp") {
-    e.preventDefault();
-    if (cmdFiltered.length) {
-      cmdSelectedIndex = (cmdSelectedIndex - 1 + cmdFiltered.length) % cmdFiltered.length;
-      renderCommandPaletteList();
-    }
+    closeSearch();
   } else if (e.key === "Enter") {
     e.preventDefault();
-    executeCommandItem(cmdSelectedIndex);
+    openSearchHit(searchIndex);
+  } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && searchHits.length) {
+    e.preventDefault();
+    searchIndex = (searchIndex + (e.key === "ArrowDown" ? 1 : -1) + searchHits.length) % searchHits.length;
+    searchBox.querySelectorAll("[role=option]").forEach((el, i) => {
+      el.setAttribute("aria-selected", String(i === searchIndex));
+      if (i === searchIndex) el.scrollIntoView({ block: "nearest" });
+    });
+    searchInput.setAttribute("aria-activedescendant", `hit-${searchIndex}`);
   }
-}
-
-const cmdInputEl = document.getElementById("cmd-palette-input");
-if (cmdInputEl) {
-  cmdInputEl.addEventListener("input", (e) => {
-    const q = e.target.value.trim().toLowerCase();
-    cmdFiltered = !q
-      ? COMMAND_PALETTE_ITEMS.slice()
-      : COMMAND_PALETTE_ITEMS.filter(it =>
-          it.title.toLowerCase().includes(q) ||
-          it.desc.toLowerCase().includes(q) ||
-          it.tag.toLowerCase().includes(q)
-        );
-    cmdSelectedIndex = 0;
-    renderCommandPaletteList();
-  });
-}
-const cmdBackdropEl = document.getElementById("cmd-modal-backdrop");
-if (cmdBackdropEl) {
-  cmdBackdropEl.addEventListener("mousedown", (e) => {
-    if (e.target.id === "cmd-modal-backdrop") closeCommandPalette();
-  });
-}
-
+});
+// mousedown, so the choice runs before the input loses focus and closes the list
+searchBox.addEventListener("mousedown", (e) => {
+  e.preventDefault();
+  const el = e.target.closest("[data-i]");
+  if (el) openSearchHit(Number(el.dataset.i));
+});

@@ -1,7 +1,5 @@
 // ================= CLEANER MODULE =================
-const JUNK_PLACEHOLDER = `<div class="card" style="text-align:center; padding:40px; color:var(--text-secondary);">
-  Clique em <strong>Analisar Arquivos Inúteis</strong> para ver quanto espaço pode ser recuperado com segurança.
-</div>`;
+const JUNK_PLACEHOLDER = emptyHtml("Nenhuma análise feita", "Clique em Procurar de novo para ver quanto espaço pode ser recuperado.");
 
 async function scanJunkFiles(opts = {}) {
   const btnScan = document.getElementById("btn-scan-junk");
@@ -11,7 +9,8 @@ async function scanJunkFiles(opts = {}) {
   if (!opts.keepResult) document.getElementById("cleaner-result").hidden = true;
   btnScan.disabled = true;
   btnClean.disabled = true;
-  container.innerHTML = "";
+  container.hidden = true;
+  document.getElementById("cleaner-foot").hidden = true;
 
   try {
     const data = await runScanJob("/api/jobs/cleaner-scan", {}, "junk-progress",
@@ -25,64 +24,47 @@ async function scanJunkFiles(opts = {}) {
     renderJunkScan(data);
   } catch (e) {
     container.innerHTML = JUNK_PLACEHOLDER;
-    showToast(`Erro ao analisar arquivos inúteis: ${e.message}`, "error");
+    showToast(`Não foi possível analisar os arquivos: ${e.message}`, "error");
   } finally {
     btnScan.disabled = false;
+    container.hidden = false;
   }
 }
 
 function renderJunkScan(data) {
-  const container = document.getElementById("cleaner-categories-container");
   const blocked = data.categories.filter(c => c.blocked);
-
-  document.getElementById("cleaner-summary-title").textContent =
-    `Encontrados ${data.total_formatted} em ${fmtInt(data.total_files)} arquivos inúteis`;
-  document.getElementById("cleaner-summary-sub").textContent =
-    `Revise as categorias abaixo e clique em "Limpar Selecionados" para recuperar espaço.`;
+  setText("cleaner-summary-title", data.total_files
+    ? `${data.total_formatted} podem sair, em ${fmtInt(data.total_files)} arquivos`
+    : "Nada para limpar agora");
+  setText("cleaner-summary-sub", "Temporários, caches e sobras de atualização. Senhas e logins dos navegadores ficam.");
 
   const note = document.getElementById("cleaner-admin-note");
+  note.hidden = !blocked.length;
   if (blocked.length) {
     note.innerHTML = `
-      <span>${blocked.length === 1 ? "1 categoria precisa" : `${blocked.length} categorias precisam`} do modo administrador e ${blocked.length === 1 ? "ficou bloqueada" : "ficaram bloqueadas"}: ${escapeHtml(blocked.map(c => c.name.replace(/\s*\(.*\)$/, "")).join(", "))}.</span>
-      <button class="btn btn-sm btn-secondary" onclick="elevateToAdmin()">Reabrir como administrador</button>`;
-    note.hidden = false;
-  } else {
-    note.hidden = true;
+      <div class="t">${blocked.length === 1 ? "Só no modo administrador" : `${blocked.length} categorias só no modo administrador`}: ${escapeHtml(blocked.map(c => c.name.replace(/\s*\(.*\)$/, "")).join(", "))}.</div>
+      <button class="btn" onclick="elevateToAdmin()">Reabrir como administrador</button>`;
   }
 
-  container.innerHTML = data.categories.map(cat => `
-    <div class="category-row ${cat.blocked ? "is-blocked" : ""}">
-      <div class="category-left">
-        <input type="checkbox" class="junk-cat-check" value="${escapeHtml(cat.id)}" ${cat.default_checked && !cat.blocked ? "checked" : ""} ${cat.blocked ? "disabled" : ""} onchange="updateCleanButton()" />
-        <div>
-          <div class="category-title">
-            ${escapeHtml(cat.name)}
-            ${cat.blocked
-              ? `<span class="badge badge-amber" style="margin-left:6px;">Requer administrador</span>`
-              : cat.safe === false
-                ? `<span class="badge badge-red" style="margin-left:6px;">Permanente</span>`
-                : `<span class="badge badge-green" style="margin-left:6px;">Seguro</span>`}
-          </div>
-          <div class="category-desc">${escapeHtml(cat.description)}</div>
-          ${cat.samples && cat.samples.length ? `<div class="category-samples">Ex: ${escapeHtml(cat.samples.slice(0, 2).join(" | "))}</div>` : ""}
-        </div>
-      </div>
-      <div class="category-right">
-        <div style="font-size:16px; font-weight:700; color:${cat.size_bytes > 0 && !cat.blocked ? 'var(--cobalt)' : 'var(--text-muted)'};">
-          ${cat.blocked && cat.size_bytes === 0 ? "--" : escapeHtml(cat.size_formatted)}
-        </div>
-        <div style="font-size:12px; color:var(--text-secondary);">
-          ${cat.blocked && cat.file_count === 0 ? "sem acesso" : `${fmtInt(cat.file_count)} itens`}
-        </div>
-      </div>
-    </div>
-  `).join("");
+  document.getElementById("cleaner-categories-container").innerHTML = data.categories.map(cat => rowHtml({
+    tag: "label",
+    cls: cat.blocked ? "off" : "",
+    left: `<input type="checkbox" class="junk-cat-check" value="${escapeHtml(cat.id)}" ${cat.default_checked && !cat.blocked ? "checked" : ""} ${cat.blocked ? "disabled" : ""} onchange="updateCleanButton()">`,
+    title: escapeHtml(cat.name),
+    desc: escapeHtml(cat.description),
+    right: (cat.blocked ? '<span class="tag warn">Requer administrador</span>'
+      : cat.safe === false ? '<span class="tag bad">Sem volta</span>' : "")
+      + `<span class="v">${cat.blocked && cat.size_bytes === 0 ? "--" : escapeHtml(cat.size_formatted)}</span>`
+  })).join("");
+  document.getElementById("cleaner-foot").hidden = false;
   updateCleanButton();
 }
 
 function updateCleanButton() {
-  document.getElementById("btn-clean-junk").disabled =
-    document.querySelectorAll(".junk-cat-check:checked").length === 0;
+  const ids = Array.from(document.querySelectorAll(".junk-cat-check:checked")).map(el => el.value);
+  const bytes = (lastJunkScan?.categories || []).filter(c => ids.includes(c.id)).reduce((sum, c) => sum + c.size_bytes, 0);
+  setText("cleaner-selected", ids.length ? `${formatBytesJs(bytes)} selecionados` : "Nada selecionado");
+  document.getElementById("btn-clean-junk").disabled = !ids.length;
 }
 
 async function cleanSelectedJunk() {
@@ -94,20 +76,20 @@ async function cleanSelectedJunk() {
   const cats = (lastJunkScan?.categories || []).filter(c => checked.includes(c.id));
   const totalBytes = cats.reduce((s, c) => s + c.size_bytes, 0);
   const ok = await confirmDialog({
-    title: "Limpar arquivos inúteis?",
+    title: "Limpar os arquivos selecionados?",
     message: cats.length === 1 ? "Esta categoria será limpa:" : `Estas ${cats.length} categorias serão limpas:`,
     items: cats.map(c => ({ name: c.name, detail: c.size_formatted })),
     total: `Até ${formatBytesJs(totalBytes)} serão liberados`,
     note: checked.includes("recycle_bin")
       ? "Esvaziar a Lixeira é permanente. Arquivos em uso por outros programas são mantidos."
       : "Arquivos em uso por outros programas são mantidos automaticamente.",
-    confirmLabel: "Limpar agora"
+    confirmLabel: "Limpar"
   });
   if (!ok) return;
 
   const btnClean = document.getElementById("btn-clean-junk");
   btnClean.disabled = true;
-  btnClean.innerHTML = `<span class="spinner"></span> <span>Limpando...</span>`;
+  btnClean.innerHTML = `<span class="spinner"></span> Limpando`;
 
   try {
     const res = await fetch("/api/cleaner/clean", {
@@ -118,37 +100,38 @@ async function cleanSelectedJunk() {
     const data = await res.json();
     renderCleanResult(data);
     showToast(`Limpeza concluída: ${data.formatted_freed} liberados.`, "success");
-    btnClean.innerHTML = `<span>Limpar Selecionados</span>`;
+    btnClean.textContent = "Limpar selecionados";
     await loadHistoryStats();
     await scanJunkFiles({ keepResult: true });
   } catch (e) {
-    showToast("Erro durante a limpeza de arquivos.", "error");
+    showToast("Não foi possível concluir a limpeza.", "error");
   } finally {
-    btnClean.innerHTML = `<span>Limpar Selecionados</span>`;
+    btnClean.textContent = "Limpar selecionados";
     updateCleanButton();
   }
 }
 
 function renderCleanResult(data) {
   const el = document.getElementById("cleaner-result");
-  const rows = data.categories.map(c => {
-    let status = "";
-    if (c.skipped_no_admin) status = `<span class="badge badge-amber">Pulada: requer administrador</span>`;
-    else if (c.skipped_in_use > 0) status = `<span class="result-muted">${fmtInt(c.skipped_in_use)} em uso, mantidos</span>`;
-    return `<li><span class="result-name">${escapeHtml(c.name)}</span><span class="result-right">${status}<strong>${escapeHtml(c.formatted_freed)}</strong></span></li>`;
-  }).join("");
   const kept = data.skipped_in_use > 0
-    ? ` ${fmtInt(data.skipped_in_use)} arquivos estavam em uso por outros programas e foram mantidos.`
-    : "";
-  el.innerHTML = `
-    <div class="result-head">
-      <div>
-        <div class="result-big">${escapeHtml(data.formatted_freed)}</div>
-        <div class="result-sub">liberados, ${fmtInt(data.files_removed)} arquivos removidos.${kept}</div>
-      </div>
-      <button class="btn btn-sm btn-secondary" onclick="document.getElementById('cleaner-result').hidden = true">Fechar</button>
+    ? ` ${fmtInt(data.skipped_in_use)} estavam em uso por outros programas e ficaram.` : "";
+  const keptWhy = (c) => [
+    c.skipped_in_use > 0 ? `${fmtInt(c.skipped_in_use)} em uso` : "",
+    c.kept_recent > 0 ? `${fmtInt(c.kept_recent)} das últimas 24 horas` : ""
+  ].filter(Boolean).join(" e ");
+  el.innerHTML = `<div class="list">
+    <div class="row result">
+      <strong>${escapeHtml(data.formatted_freed)}</strong>
+      <span class="t">liberados, com ${fmtInt(data.files_removed)} arquivos removidos.${kept}</span>
+      <button class="btn" onclick="document.getElementById('cleaner-result').hidden = true">Fechar</button>
     </div>
-    <ul class="result-list">${rows}</ul>`;
+    ${data.categories.map(c => rowHtml({
+      title: escapeHtml(c.name),
+      desc: c.skipped_no_admin ? "Pulada: requer administrador"
+        : keptWhy(c) && `Ficaram ${keptWhy(c)}`,
+      right: `<span class="v">${escapeHtml(c.formatted_freed)}</span>`
+    })).join("")}
+  </div>`;
   el.hidden = false;
 }
 
@@ -156,29 +139,28 @@ function formatBytesJs(b) {
   const units = ["B", "KB", "MB", "GB", "TB"];
   let i = 0;
   while (b >= 1024 && i < units.length - 1) { b /= 1024; i++; }
-  return i === 0 ? `${Math.round(b)} B` : `${b.toFixed(1)} ${units[i]}`;
+  return i === 0 ? `${Math.round(b)} B` : `${b.toFixed(1).replace(".", ",")} ${units[i]}`;
 }
 const formatBytes = formatBytesJs;
 
 // ================= LARGE FILES SCANNER =================
-let scannerPresetsCache = [];
+let pendingLargePath = ""; // drive asked for by an alert before the list of drives arrived
 
 async function loadScannerPresets() {
   try {
     const res = await fetch("/api/scanner/presets");
     const data = await res.json();
     const presets = data.presets || [];
-    scannerPresetsCache = presets;
     const drives = presets.filter(p => p.kind === "drive");
     const folders = presets.filter(p => p.kind !== "drive");
 
     const buildOptionsHtml = (includeDefault) => {
-      let html = includeDefault ? `<option value="">Pastas principais do usuário (Padrão)</option>` : "";
+      let html = includeDefault ? `<option value="">Pastas principais do usuário</option>` : "";
       if (drives.length) {
-        html += `<optgroup label="Discos / Unidades">${drives.map(p => `<option value="${escapeHtml(p.path)}">${escapeHtml(p.name)}</option>`).join("")}</optgroup>`;
+        html += `<optgroup label="Discos">${drives.map(p => `<option value="${escapeHtml(p.path)}">${escapeHtml(p.name)}</option>`).join("")}</optgroup>`;
       }
       if (folders.length) {
-        html += `<optgroup label="Pastas Rápidas">${folders.map(p => `<option value="${escapeHtml(p.path)}">${escapeHtml(p.name)}</option>`).join("")}</optgroup>`;
+        html += `<optgroup label="Pastas">${folders.map(p => `<option value="${escapeHtml(p.path)}">${escapeHtml(p.name)}</option>`).join("")}</optgroup>`;
       }
       return html;
     };
@@ -198,35 +180,24 @@ async function loadScannerPresets() {
       dupSel.innerHTML = buildOptionsHtml(true);
     }
 
-    // 1-click Drive & Quick-User pills in Large Files tab
-    const pillsWrap = document.getElementById("lf-drive-pills");
-    if (pillsWrap && presets.length) {
-      const quickButtons = [
-        ...drives.map(d => ({
-          path: d.path,
-          title: `💾 Disco ${d.drive || d.path}`,
-          sub: d.total_gb != null ? `${d.free_gb} GB livres / ${d.total_gb} GB` : "",
-        })),
-        ...(folders[0] ? [{ path: folders[0].path, title: `👤 ${folders[0].name}`, sub: "" }] : []),
-      ];
-      pillsWrap.innerHTML = quickButtons.map((b, idx) => `
-        <button type="button" class="drive-pill-btn" data-pidx="${idx}" data-path="${escapeHtml(b.path)}">
-          <span>${escapeHtml(b.title)}</span>
-          ${b.sub ? `<span class="drive-pill-sub">${escapeHtml(b.sub)}</span>` : ""}
-        </button>
-      `).join("");
-      pillsWrap.querySelectorAll(".drive-pill-btn").forEach(btn => {
-        btn.addEventListener("click", () => {
-          const path = btn.getAttribute("data-path") || "";
-          selectLargeFilesPath(path);
-        });
-      });
-      syncDrivePillsFromInput();
-    }
+    const drivesEl = document.getElementById("lf-drive-pills");
+    drivesEl.innerHTML = [
+      ...drives.map(d => ({
+        path: d.path,
+        title: `Disco ${d.drive || d.path}`,
+        sub: d.total_gb != null ? `${fmtNum(d.free_gb, 0)} GB livres de ${fmtNum(d.total_gb, 0)}` : ""
+      })),
+      ...(folders[0] ? [{ path: folders[0].path, title: folders[0].name, sub: folders[0].path }] : [])
+    ].map(b => `<button type="button" data-path="${escapeHtml(b.path)}"><b>${escapeHtml(b.title)}</b>${escapeHtml(b.sub)}</button>`).join("");
+    drivesEl.querySelectorAll("button").forEach(btn => btn.addEventListener("click", () => selectLargeFilesPath(btn.dataset.path)));
+    if (pendingLargePath) selectLargeFilesPath(pendingLargePath);
+    else syncDrivePillsFromInput();
   } catch (e) {}
 }
 
 function selectLargeFilesPath(path) {
+  if (!path) return;
+  pendingLargePath = path;
   const input = document.getElementById("lf-custom-path");
   const sel = document.getElementById("lf-preset-select");
   if (input) input.value = path;
@@ -240,9 +211,8 @@ function selectLargeFilesPath(path) {
 function syncDrivePillsFromInput() {
   const input = document.getElementById("lf-custom-path");
   const cur = (input ? input.value.trim() : "").toLowerCase();
-  document.querySelectorAll("#lf-drive-pills .drive-pill-btn").forEach(btn => {
-    const p = (btn.getAttribute("data-path") || "").toLowerCase();
-    btn.classList.toggle("active", Boolean(cur) && p === cur);
+  document.querySelectorAll("#lf-drive-pills button").forEach(btn => {
+    btn.setAttribute("aria-pressed", String(Boolean(cur) && btn.dataset.path.toLowerCase() === cur));
   });
 }
 
@@ -262,25 +232,21 @@ function onDupPresetChange() {
   }
 }
 
-const lfEmptyRow = (text) => `<tr><td colspan="7" style="text-align:center; padding:34px; color:var(--text-secondary);">${text}</td></tr>`;
 let lfSafetyFilter = "all";
-let lfLastMinSizeMb = 100;
 
 async function scanLargeFiles() {
   const targetPath = document.getElementById("lf-custom-path").value.trim();
   const minSizeMb = parseInt(document.getElementById("lf-min-size").value, 10) || 100;
   const catFilter = document.getElementById("lf-category").value;
   const btn = document.getElementById("btn-scan-large");
-  const tbody = document.getElementById("lf-table-body");
+  const list = document.getElementById("lf-list");
 
   btn.disabled = true;
   lfSafetyFilter = "all";
-  lfLastMinSizeMb = minSizeMb;
   document.getElementById("lf-summary-grid").style.display = "none";
-  const safetyBar = document.getElementById("lf-safety-bar");
-  if (safetyBar) safetyBar.style.display = "none";
-  document.getElementById("lf-check-all").checked = false;
-  tbody.innerHTML = lfEmptyRow(`Procurando arquivos maiores que ${minSizeMb} MB...`);
+  document.getElementById("lf-safety-bar").style.display = "none";
+  document.getElementById("lf-foot").hidden = true;
+  list.hidden = true;
 
   try {
     const data = await runScanJob("/api/jobs/large-files",
@@ -289,180 +255,101 @@ async function scanLargeFiles() {
       p => `${fmtInt(p.scanned)} arquivos analisados, ${fmtInt(p.found)} grandes encontrados`);
     if (!data) {
       lastLargeFiles = [];
-      tbody.innerHTML = lfEmptyRow("Busca cancelada. Ajuste o local ou o tamanho mínimo e busque de novo.");
+      list.innerHTML = emptyHtml("Busca cancelada", "Ajuste o local ou o tamanho mínimo e procure de novo.");
       showToast("Busca cancelada.", "info");
       return;
     }
     renderLargeFiles(data, minSizeMb);
   } catch (e) {
-    tbody.innerHTML = lfEmptyRow("Não foi possível concluir a busca.");
-    showToast(`Erro ao escanear arquivos grandes: ${e.message}`, "error");
+    list.innerHTML = emptyHtml("Não foi possível concluir a busca", "Confira se a pasta existe e tente de novo.");
+    showToast(`Não foi possível procurar os arquivos: ${e.message}`, "error");
   } finally {
     btn.disabled = false;
+    list.hidden = false;
   }
 }
 
+const lfLevel = (f) => f.safety_level || (f.protected ? "system" : "review");
+
 function renderLargeFiles(data, minSizeMb) {
-  const tbody = document.getElementById("lf-table-body");
   lastLargeFiles = data.files || [];
-
-  document.getElementById("lf-summary-grid").style.display = "grid";
-  document.getElementById("lf-total-badge").textContent =
-    `${fmtInt(data.total_matching_count)} arquivos (${data.total_large_formatted})`;
-
-  const catBars = document.getElementById("lf-categories-bars");
-  if (data.categories && data.categories.length) {
-    catBars.innerHTML = data.categories.map(c => `
-      <div style="margin-bottom:9px;">
-        <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:3px;">
-          <span>${escapeHtml(c.category)} (${c.count})</span>
-          <strong>${escapeHtml(c.size_formatted)} (${c.percent}%)</strong>
-        </div>
-        <div class="progress-bar" style="height:6px; margin:0;"><div class="progress-fill" style="width:${c.percent}%"></div></div>
-      </div>
-    `).join("");
-  } else {
-    catBars.innerHTML = `<div style="font-size:12.5px; color:var(--text-secondary);">Nenhum arquivo encontrado com esses filtros.</div>`;
-  }
-
-  const topFoldersEl = document.getElementById("lf-top-folders");
-  if (data.top_folders && data.top_folders.length) {
-    const topFive = data.top_folders.slice(0, 5);
-    topFoldersEl.innerHTML = topFive.map((f, idx) => `
-      <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-bottom:1px solid var(--line); font-size:12px;">
-        <span class="path-cell" style="max-width:340px;" title="${escapeHtml(f.folder)}">${escapeHtml(f.folder)}</span>
-        <div style="display:flex; align-items:center; gap:8px;">
-          <strong style="color:var(--accent-cyan);">${escapeHtml(f.size_formatted)}</strong>
-          <button class="btn btn-sm btn-secondary lf-open-folder-btn" data-idx="${idx}" style="padding:3px 7px;">Abrir</button>
-        </div>
-      </div>
-    `).join("");
-    topFoldersEl.querySelectorAll(".lf-open-folder-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const item = topFive[Number(btn.getAttribute("data-idx"))];
-        if (item) openPathInExplorer(item.folder);
-      });
-    });
-  } else {
-    topFoldersEl.innerHTML = `<div style="font-size:12.5px; color:var(--text-secondary);">Sem pastas acumuladas.</div>`;
-  }
-
   if (!lastLargeFiles.length) {
-    const safetyBar = document.getElementById("lf-safety-bar");
-    if (safetyBar) safetyBar.style.display = "none";
-    tbody.innerHTML = lfEmptyRow(`Nenhum arquivo maior que ${minSizeMb} MB encontrado neste local.`);
+    document.getElementById("lf-list").innerHTML = emptyHtml(`Nenhum arquivo maior que ${minSizeMb} MB`, "Tente outro disco ou um tamanho menor.");
     return;
   }
+
+  document.getElementById("lf-summary-grid").style.display = "";
+  document.getElementById("lf-categories-bars").innerHTML = (data.categories || []).map(c => rowHtml({
+    title: escapeHtml(c.category),
+    desc: `${fmtInt(c.count)} arquivos, ${fmtNum(c.percent)}% do total`,
+    right: `<span class="v">${escapeHtml(c.size_formatted)}</span>`
+  })).join("");
+  const top = (data.top_folders || []).slice(0, 5);
+  const topEl = document.getElementById("lf-top-folders");
+  topEl.innerHTML = top.map((f, idx) => rowHtml({
+    title: escapeHtml(f.folder.split(/[\\/]/).filter(Boolean).pop() || f.folder),
+    desc: escapeHtml(f.folder),
+    right: `<span class="v">${escapeHtml(f.size_formatted)}</span><button class="btn" data-idx="${idx}">Abrir</button>`
+  })).join("") || emptyHtml("", "Nenhuma pasta com vários arquivos grandes.");
+  topEl.querySelectorAll("[data-idx]").forEach(btn =>
+    btn.addEventListener("click", () => openPathInExplorer(top[Number(btn.dataset.idx)].folder)));
+
   renderLargeFilesSafetyBar();
-  renderLargeFilesTable();
+  renderLargeFilesList();
 }
 
 function setLfSafetyFilter(level) {
-  lfSafetyFilter = level || "all";
-  const checkAll = document.getElementById("lf-check-all");
-  if (checkAll) checkAll.checked = false;
+  lfSafetyFilter = level;
   renderLargeFilesSafetyBar();
-  renderLargeFilesTable();
+  renderLargeFilesList();
 }
 
 function renderLargeFilesSafetyBar() {
+  const stats = {};
+  lastLargeFiles.forEach(f => ["all", lfLevel(f)].forEach(k => {
+    stats[k] = stats[k] || { count: 0, bytes: 0 };
+    stats[k].count += 1;
+    stats[k].bytes += f.size_bytes || 0;
+  }));
+  const labels = { all: "Todos", safe: "Pode apagar", review: "Conferir antes", avoid: "Não apagar", system: "Do Windows" };
   const bar = document.getElementById("lf-safety-bar");
-  if (!bar) return;
-  if (!lastLargeFiles.length) {
-    bar.style.display = "none";
-    return;
-  }
-  const stats = {
-    all: { count: 0, bytes: 0 },
-    safe: { count: 0, bytes: 0 },
-    review: { count: 0, bytes: 0 },
-    avoid: { count: 0, bytes: 0 },
-    system: { count: 0, bytes: 0 },
-  };
-  lastLargeFiles.forEach(f => {
-    const lvl = f.safety_level || (f.protected ? "system" : "review");
-    const sz = f.size_bytes || 0;
-    stats.all.count += 1;
-    stats.all.bytes += sz;
-    if (stats[lvl]) {
-      stats[lvl].count += 1;
-      stats[lvl].bytes += sz;
-    }
-  });
-
-  const defs = [
-    { key: "all", cls: "", icon: "📋", label: "Todos" },
-    { key: "safe", cls: "pill-safe", icon: "✅", label: "Seguro apagar" },
-    { key: "review", cls: "pill-review", icon: "👀", label: "Revisar" },
-    { key: "avoid", cls: "pill-avoid", icon: "🚫", label: "Não apagar (Jogos/Apps)" },
-    { key: "system", cls: "pill-system", icon: "🔒", label: "Sistema" },
-  ];
-
-  const pillsHtml = defs
-    .filter(d => d.key === "all" || stats[d.key].count > 0)
-    .map(d => {
-      const st = stats[d.key];
-      const active = lfSafetyFilter === d.key ? " active" : "";
-      const meta = d.key === "all"
-        ? `${st.count}`
-        : `${st.count} · ${formatBytesJs(st.bytes)}`;
-      return `<button type="button" class="safety-filter-pill ${d.cls}${active}" onclick="setLfSafetyFilter('${d.key}')">${d.icon} ${d.label} <span class="safety-filter-meta">(${meta})</span></button>`;
-    })
-    .join("");
-
-  bar.style.display = "flex";
-  bar.innerHTML = `
-    <div class="lf-safety-pills">${pillsHtml}</div>
-    <span style="font-size:11.5px; color:var(--ink-3);">Passe o mouse no selo para ver o motivo completo</span>
-  `;
+  bar.style.display = "";
+  bar.innerHTML = `<div class="seg" role="group" aria-label="Filtrar por segurança">${Object.keys(labels).filter(k => stats[k]).map(k =>
+    `<button type="button" class="seg-btn ${lfSafetyFilter === k ? "active" : ""}" onclick="setLfSafetyFilter('${k}')" title="${formatBytesJs(stats[k].bytes)}">${labels[k]} (${stats[k].count})</button>`
+  ).join("")}</div>`;
 }
 
-function renderLargeFilesTable() {
-  const tbody = document.getElementById("lf-table-body");
-  if (!tbody) return;
-  const rows = lastLargeFiles
+function renderLargeFilesList() {
+  const tones = { safe: "ok", review: "", avoid: "bad", system: "warn" };
+  document.getElementById("lf-list").innerHTML = lastLargeFiles
     .map((f, idx) => ({ f, idx }))
-    .filter(({ f }) => {
-      if (lfSafetyFilter === "all") return true;
-      const lvl = f.safety_level || (f.protected ? "system" : "review");
-      return lvl === lfSafetyFilter;
-    });
+    .filter(({ f }) => lfSafetyFilter === "all" || lfLevel(f) === lfSafetyFilter)
+    .map(({ f, idx }) => {
+      const lvl = lfLevel(f);
+      const reason = f.safety_reason || f.protection_reason || "";
+      return rowHtml({
+        left: `<input type="checkbox" class="lf-row-check" data-idx="${idx}" data-safety="${escapeHtml(lvl)}" aria-label="Marcar ${escapeHtml(f.name)}" ${f.protected ? "disabled" : ""} onchange="updateLargeFilesFoot()">`,
+        title: escapeHtml(f.name),
+        desc: `${escapeHtml(f.folder)}<br>${reason ? `${escapeHtml(reason)} ` : ""}Modificado em ${escapeHtml(f.modified)}.`,
+        right: `<span class="tag ${tones[lvl] || ""}">${escapeHtml(f.safety_label || (f.protected ? "Do Windows" : "Conferir"))}</span>
+          <span class="v">${escapeHtml(f.size_formatted)}</span>
+          <button class="btn" onclick="openFileByIdx(${idx})">Abrir pasta</button>`
+      });
+    }).join("");
+  document.getElementById("lf-check-all").checked = false;
+  document.getElementById("lf-foot").hidden = false;
+  updateLargeFilesFoot();
+}
 
-  if (!rows.length) {
-    tbody.innerHTML = lfEmptyRow("Nenhum arquivo nesta categoria de segurança.");
-    return;
-  }
+const checkedLargeFiles = () => Array.from(document.querySelectorAll(".lf-row-check:checked"))
+  .map(cb => lastLargeFiles[Number(cb.dataset.idx)]).filter(Boolean);
 
-  const safetyIcon = { safe: "✅", review: "👀", avoid: "🚫", system: "🔒" };
-
-  tbody.innerHTML = rows.map(({ f, idx }) => {
-    const lvl = f.safety_level || (f.protected ? "system" : "review");
-    const lbl = f.safety_label || (f.protected ? "Sistema (Bloqueado)" : "Revisar");
-    const reason = f.safety_reason || f.protection_reason || "";
-    const ico = safetyIcon[lvl] || "👀";
-    return `
-    <tr>
-      <td>
-        <input type="checkbox" class="lf-row-check" data-idx="${idx}" data-safety="${escapeHtml(lvl)}" ${f.protected ? "disabled" : ""} />
-      </td>
-      <td>
-        <div style="font-weight:600; color:var(--text-primary);">${escapeHtml(f.name)}</div>
-        <div class="lf-safety-meta">
-          <span class="safety-badge ${escapeHtml(lvl)}" title="${escapeHtml(reason)}">${ico} ${escapeHtml(lbl)}</span>
-          ${reason ? `<span class="lf-safety-hint" title="${escapeHtml(reason)}">${escapeHtml(reason)}</span>` : ""}
-        </div>
-      </td>
-      <td><span class="badge badge-cyan">${escapeHtml(f.category)}</span></td>
-      <td style="font-weight:700; color:var(--cobalt);">${escapeHtml(f.size_formatted)}</td>
-      <td style="font-size:12px; color:var(--text-secondary);">${escapeHtml(f.modified)}</td>
-      <td><div class="path-cell" title="${escapeHtml(f.path)}">${escapeHtml(f.folder)}</div></td>
-      <td style="text-align:right; white-space:nowrap;">
-        <button class="btn btn-sm btn-secondary" onclick="openFileByIdx(${idx})">Pasta</button>
-        ${!f.protected ? `<button class="btn btn-sm btn-danger" onclick="trashFileByIdx(${idx})">Lixeira</button>` : ""}
-      </td>
-    </tr>
-  `;
-  }).join("");
+function updateLargeFilesFoot() {
+  const files = checkedLargeFiles();
+  const bytes = files.reduce((sum, f) => sum + (f.size_bytes || 0), 0);
+  setText("lf-selected", files.length
+    ? `${files.length === 1 ? "1 arquivo selecionado" : `${files.length} arquivos selecionados`}, ${formatBytesJs(bytes)}` : "Marcar todos");
+  document.querySelectorAll("#lf-foot .btn").forEach(b => { b.disabled = !files.length; });
 }
 
 function toggleAllLargeFiles(checked) {
@@ -476,8 +363,9 @@ function toggleAllLargeFiles(checked) {
     }
     cb.checked = checked;
   });
+  updateLargeFilesFoot();
   if (checked && skippedAvoid > 0) {
-    showToast(`${skippedAvoid} arquivo(s) marcados como "Não apagar (Jogos/Apps)" foram pulados por segurança.`, "info");
+    showToast(skippedAvoid === 1 ? "1 arquivo de jogo ou programa ficou de fora." : `${skippedAvoid} arquivos de jogos ou programas ficaram de fora.`, "info");
   }
 }
 
@@ -500,16 +388,16 @@ function trashConfirmOptions(files, permanent) {
   const avoidFiles = files.filter(f => f.safety_level === "avoid");
   const items = files.map(f => ({
     name: f.name,
-    detail: f.safety_level === "avoid" ? `${f.size_formatted} · ⚠ ${f.safety_label || "Não apagar"}` : f.size_formatted,
+    detail: f.safety_level === "avoid" ? `${f.size_formatted}, ${f.safety_label || "não apagar"}` : f.size_formatted,
   }));
   const avoidNote = avoidFiles.length
-    ? `ATENÇÃO: ${avoidFiles.length} arquivo(s) pertencem a jogos, VMs ou aplicativos instalados. Apagá-los pode corromper o programa — para liberar espaço de jogos, prefira desinstalar o jogo inteiro.`
+    ? `${avoidFiles.length === 1 ? "1 arquivo pertence" : `${avoidFiles.length} arquivos pertencem`} a jogos, máquinas virtuais ou programas instalados. Sem eles o programa pode parar de abrir. Para liberar espaço de um jogo, desinstale o jogo inteiro.`
     : "";
   if (permanent) {
     return {
       title: avoidFiles.length
-        ? "Cuidado: excluir arquivo de jogo/app permanentemente?"
-        : (n === 1 ? "Excluir permanentemente?" : `Excluir ${n} arquivos permanentemente?`),
+        ? "Excluir de vez arquivos de jogos ou programas?"
+        : (n === 1 ? "Excluir este arquivo de vez?" : `Excluir ${n} arquivos de vez?`),
       message: "Os arquivos abaixo serão apagados do disco:",
       items,
       total: `${formatBytesJs(totalBytes)} no total`,
@@ -520,7 +408,7 @@ function trashConfirmOptions(files, permanent) {
   }
   return {
     title: avoidFiles.length
-      ? "Cuidado: mover arquivo de jogo/app para a Lixeira?"
+      ? "Mover arquivos de jogos ou programas para a Lixeira?"
       : (n === 1 ? "Mover para a Lixeira?" : `Mover ${n} arquivos para a Lixeira?`),
     message: "Os arquivos abaixo vão para a Lixeira do Windows:",
     items,
@@ -531,20 +419,10 @@ function trashConfirmOptions(files, permanent) {
   };
 }
 
-async function trashFileByIdx(idx) {
-  const f = lastLargeFiles[idx];
-  if (!f) return;
-  if (!(await confirmDialog(trashConfirmOptions([f], false)))) return;
-  await removeFilesApi([f.path], false);
-  await scanLargeFiles();
-}
-
 async function removeSelectedLargeFiles(permanent) {
-  const files = Array.from(document.querySelectorAll(".lf-row-check:checked"))
-    .map(cb => lastLargeFiles[Number(cb.getAttribute("data-idx"))])
-    .filter(Boolean);
+  const files = checkedLargeFiles();
   if (!files.length) {
-    showToast("Selecione pelo menos um arquivo na tabela primeiro.", "error");
+    showToast("Marque pelo menos um arquivo.", "error");
     return;
   }
   if (!(await confirmDialog(trashConfirmOptions(files, permanent)))) return;
@@ -562,24 +440,24 @@ async function removeFilesApi(paths, permanent) {
     });
     const data = await res.json();
     if (data.removed_count > 0) {
-      const verb = permanent ? "excluído(s)" : "movido(s) para a Lixeira";
+      const what = data.removed_count === 1 ? "1 arquivo" : `${data.removed_count} arquivos`;
+      const one = data.removed_count === 1;
       showToast(permanent
-        ? `${data.removed_count} arquivo(s) ${verb}, ${data.formatted_freed} liberados.`
-        : `${data.removed_count} arquivo(s) ${verb} (${data.formatted_freed}). O espaço é liberado quando ela for esvaziada.`, "success");
+        ? `${what} ${one ? "excluído" : "excluídos"}, ${data.formatted_freed} liberados.`
+        : `${what} (${data.formatted_freed}) na Lixeira. O espaço volta quando ela for esvaziada.`, "success");
       await loadHistoryStats();
     }
     if (data.errors && data.errors.length) {
       showToast(data.errors[0], "error");
     }
   } catch (e) {
-    showToast("Erro ao remover arquivos.", "error");
+    showToast("Não foi possível remover os arquivos.", "error");
   }
 }
 
 // ================= DUPLICATES SCANNER =================
-const DUP_PLACEHOLDER = `<div class="card" style="text-align:center; padding:40px; color:var(--text-secondary);">
-  Clique em <strong>Buscar Duplicados</strong> para localizar arquivos idênticos ocupando espaço em dobro.
-</div>`;
+const DUP_PLACEHOLDER = `<div class="list">${emptyHtml("", "Clique em Procurar para achar arquivos idênticos guardados em mais de um lugar.")}</div>`;
+document.getElementById("dup-groups-container").innerHTML = DUP_PLACEHOLDER;
 
 async function scanDuplicates() {
   const targetPath = document.getElementById("dup-custom-path").value.trim();
@@ -588,9 +466,7 @@ async function scanDuplicates() {
   const container = document.getElementById("dup-groups-container");
 
   btn.disabled = true;
-  document.getElementById("btn-select-dup-copies").disabled = true;
-  document.getElementById("btn-trash-dups").disabled = true;
-  document.getElementById("dup-summary-bar").style.display = "none";
+  document.getElementById("dup-foot").hidden = true;
   container.innerHTML = "";
 
   try {
@@ -607,7 +483,7 @@ async function scanDuplicates() {
     renderDuplicates(data);
   } catch (e) {
     container.innerHTML = DUP_PLACEHOLDER;
-    showToast(`Erro ao procurar arquivos duplicados: ${e.message}`, "error");
+    showToast(`Não foi possível procurar duplicados: ${e.message}`, "error");
   } finally {
     btn.disabled = false;
   }
@@ -616,58 +492,42 @@ async function scanDuplicates() {
 function renderDuplicates(data) {
   const container = document.getElementById("dup-groups-container");
   lastDupGroups = data.groups || [];
-
-  document.getElementById("dup-summary-bar").style.display = "block";
-  document.getElementById("dup-summary-text").textContent =
-    `${data.groups_count} grupos de arquivos idênticos encontrados (${data.total_extra_copies} cópias extras)`;
-  document.getElementById("dup-wasted-badge").textContent =
-    `${data.total_wasted_formatted} desperdiçados`;
-
-  const hasDups = lastDupGroups.length > 0;
-  document.getElementById("btn-select-dup-copies").disabled = !hasDups;
-  document.getElementById("btn-trash-dups").disabled = !hasDups;
-
-  if (!hasDups) {
-    container.innerHTML = `<div class="card" style="text-align:center; padding:40px; color:var(--accent-emerald);">Nenhum arquivo duplicado encontrado nas pastas analisadas.</div>`;
+  if (!lastDupGroups.length) {
+    container.innerHTML = `<div class="list">${emptyHtml("Nenhum arquivo duplicado", "As pastas analisadas não têm cópias idênticas.")}</div>`;
     return;
   }
 
-  container.innerHTML = lastDupGroups.map((g, gi) => `
-    <div class="card" style="padding:14px 18px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-        <div>
-          <strong style="font-size:14px;">${escapeHtml(g.name)}</strong>
-          <span class="badge badge-cyan" style="margin-left:8px;">${g.count} cópias (${escapeHtml(g.size_formatted)} cada)</span>
-        </div>
-        <span class="badge badge-amber">Recuperável: ${escapeHtml(g.wasted_formatted)}</span>
-      </div>
-      <div style="display:flex; flex-direction:column; gap:6px;">
-        ${g.files.map((f, fi) => `
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:7px 10px; background:var(--paper); border-radius:6px; font-size:12.5px;">
-            <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-              <input type="checkbox" class="dup-file-check" data-group="${gi}" data-file="${fi}" data-original="${f.is_original ? '1' : '0'}" ${isSafeExtraCopy(f) ? 'checked' : ''} />
-              ${f.is_original ? `<span class="badge badge-green">Original</span>` : `<span class="badge badge-red">Cópia Extra</span>`}
-              ${f.safety_level === "avoid" ? `<span class="badge badge-amber" title="${escapeHtml(f.safety_reason || "")}">${escapeHtml(f.safety_label)}</span>` : ""}
-              <span class="path-cell" style="max-width:none;" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</span>
-            </div>
-            <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
-              <span style="font-size:11px; color:var(--text-muted);">${escapeHtml(f.modified)}</span>
-              <button class="btn btn-sm btn-secondary dup-open-btn" data-group="${gi}" data-file="${fi}" style="padding:3px 8px;">Pasta</button>
-            </div>
-          </div>
-        `).join("")}
-      </div>
-    </div>
-  `).join("");
-
-  container.querySelectorAll(".dup-open-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const grp = lastDupGroups[Number(btn.getAttribute("data-group"))];
-      const file = grp && grp.files ? grp.files[Number(btn.getAttribute("data-file"))] : null;
-      if (file) openPathInExplorer(file.path);
-    });
-  });
+  container.innerHTML = lastDupGroups.map((g, gi) => `<div class="list dup-group">
+    ${rowHtml({
+      title: escapeHtml(g.name),
+      desc: `${g.count} cópias de ${escapeHtml(g.size_formatted)}`,
+      right: `<span class="v">${escapeHtml(g.wasted_formatted)}<small>a mais</small></span>`
+    })}
+    ${g.files.map((f, fi) => `<div class="row">
+      <input type="checkbox" class="dup-file-check" data-group="${gi}" data-file="${fi}" aria-label="Marcar ${escapeHtml(f.path)}" ${isSafeExtraCopy(f) ? "checked" : ""}>
+      <span class="t"><span>${escapeHtml(f.path)}</span><span class="d">Modificado em ${escapeHtml(f.modified)}${f.safety_level === "avoid" && f.safety_reason ? `. ${escapeHtml(f.safety_reason)}` : ""}</span></span>
+      ${f.safety_level === "avoid" ? `<span class="tag bad">${escapeHtml(f.safety_label)}</span>` : ""}
+      <span class="tag ${f.is_original ? "ok" : ""}">${f.is_original ? "Original" : "Cópia"}</span>
+      <button class="btn dup-open-btn" data-group="${gi}" data-file="${fi}">Abrir pasta</button>
+    </div>`).join("")}
+  </div>`).join("");
+  document.getElementById("dup-foot").hidden = false;
+  updateDupFoot();
 }
+
+function updateDupFoot() {
+  const checked = Array.from(document.querySelectorAll(".dup-file-check:checked"));
+  const bytes = checked.reduce((sum, cb) => sum + (lastDupGroups[Number(cb.dataset.group)].size_bytes || 0), 0);
+  setText("dup-summary-text", checked.length
+    ? `${checked.length === 1 ? "1 cópia selecionada" : `${checked.length} cópias selecionadas`}, ${formatBytesJs(bytes)}` : "Nada selecionado");
+  document.getElementById("btn-trash-dups").disabled = !checked.length;
+}
+
+document.getElementById("dup-groups-container").addEventListener("change", updateDupFoot);
+document.getElementById("dup-groups-container").addEventListener("click", (e) => {
+  const btn = e.target.closest(".dup-open-btn");
+  if (btn) openPathInExplorer(lastDupGroups[Number(btn.dataset.group)].files[Number(btn.dataset.file)].path);
+});
 
 // Copies inside games, apps and virtual machines are needed where they are, even when identical
 function isSafeExtraCopy(f) {
@@ -681,7 +541,8 @@ function autoSelectDuplicateCopies() {
     cb.checked = isSafeExtraCopy(f);
     if (!f.is_original && !cb.checked) kept++;
   });
-  showToast(`Cópias extras selecionadas, mantendo 1 original de cada arquivo.${kept ? ` ${kept} de jogos ou apps ficaram de fora.` : ""}`, "info");
+  updateDupFoot();
+  showToast(`Uma cópia de cada arquivo fica.${kept ? ` ${kept} de jogos ou programas ficaram de fora.` : ""}`, "info");
 }
 
 async function trashSelectedDuplicates() {
@@ -710,50 +571,43 @@ let currentNodeModules = [];
 
 async function scanNodeModulesNow() {
   const btn = document.getElementById("btn-scan-nodemodules");
-  const resultsDiv = document.getElementById("nodemodules-results");
   const list = document.getElementById("nodemodules-list");
-  const summary = document.getElementById("nodemodules-summary");
-
-  if (btn) btn.disabled = true;
-  if (summary) summary.textContent = "Escaneando projetos inativos (>30 dias)...";
-  if (resultsDiv) resultsDiv.style.display = "block";
-  if (list) list.innerHTML = `<div style="text-align:center; padding:18px; color:var(--text-secondary); font-size:12.5px;"><span class="spinner" style="display:inline-block; margin-right:8px;"></span>Varrendo pastas de usuário por node_modules...</div>`;
+  const foot = document.getElementById("nodemodules-foot");
+  btn.disabled = true;
+  foot.hidden = true;
+  list.innerHTML = loadingHtml("Procurando projetos parados há mais de 30 dias");
 
   try {
     const res = await fetch("/api/cleaner/dev/node-modules?days_inactive=30");
     const data = await res.json();
     currentNodeModules = data.projects || [];
-
-    if (summary) {
-      summary.textContent = `${data.total_projects} projetos inativos encontrados (${data.total_formatted} recuperáveis)`;
-    }
-
-    if (currentNodeModules.length === 0) {
-      list.innerHTML = `<div style="text-align:center; padding:18px; color:var(--accent-emerald); font-size:12.5px;">✨ Nenhuma pasta node_modules inativa (>30 dias) encontrada!</div>`;
+    if (!currentNodeModules.length) {
+      setText("nodemodules-summary", "Pastas node_modules paradas");
+      list.innerHTML = emptyHtml("Nenhum projeto parado", "Todas as pastas node_modules encontradas são de projetos mexidos nos últimos 30 dias.");
       return;
     }
-
-    list.innerHTML = currentNodeModules.map((p, idx) => `
-      <label style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:8px; cursor:pointer;">
-        <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-          <input type="checkbox" class="nm-project-cb" data-idx="${idx}">
-          <div style="min-width:0; overflow:hidden;">
-            <div style="font-weight:600; font-size:13px; display:flex; align-items:center; gap:6px;">
-              📦 ${escapeHtml(p.project_name)}
-              <span class="badge badge-amber" style="font-size:10px;">Parado há ${p.days_inactive} dias</span>
-            </div>
-            <div style="font-size:11px; color:var(--text-secondary); white-space:nowrap; text-overflow:ellipsis; overflow:hidden;">${escapeHtml(p.path)}</div>
-          </div>
-        </div>
-        <span style="font-weight:700; font-size:12.5px; color:var(--accent-emerald); flex-shrink:0;">${escapeHtml(p.size_formatted)}</span>
-      </label>
-    `).join("");
-
+    setText("nodemodules-summary", `${data.total_formatted} em ${data.total_projects === 1 ? "1 projeto parado" : `${data.total_projects} projetos parados`}`);
+    list.innerHTML = currentNodeModules.map((p, idx) => rowHtml({
+      tag: "label",
+      left: `<input type="checkbox" class="nm-project-cb" data-idx="${idx}" onchange="updateNodeModulesFoot()">`,
+      title: escapeHtml(p.project_name),
+      desc: `${escapeHtml(p.path)}<br>Sem mudança há ${p.days_inactive} dias`,
+      right: `<span class="v">${escapeHtml(p.size_formatted)}</span>`
+    })).join("");
+    foot.hidden = false;
+    updateNodeModulesFoot();
   } catch (e) {
-    if (list) list.innerHTML = `<div style="text-align:center; padding:18px; color:var(--text-secondary); font-size:12.5px;">Erro ao buscar node_modules.</div>`;
+    list.innerHTML = emptyHtml("Não foi possível procurar os projetos", "Tente de novo em instantes.");
   } finally {
-    if (btn) btn.disabled = false;
+    btn.disabled = false;
   }
+}
+
+function updateNodeModulesFoot() {
+  const picked = Array.from(document.querySelectorAll(".nm-project-cb:checked")).map(cb => currentNodeModules[Number(cb.dataset.idx)]);
+  const bytes = picked.reduce((sum, p) => sum + (p.size_bytes || 0), 0);
+  setText("nodemodules-selected", picked.length ? `${formatBytesJs(bytes)} selecionados` : "Nada selecionado");
+  document.getElementById("btn-clean-nodemodules").disabled = !picked.length;
 }
 
 async function cleanSelectedNodeModules() {
@@ -770,8 +624,8 @@ async function cleanSelectedNodeModules() {
 
   const ok = await confirmDialog({
     title: "Mover node_modules para a Lixeira?",
-    message: `Você selecionou ${paths.length} pasta(s) node_modules inativas.`,
-    note: "Se você voltar a trabalhar nesses projetos no futuro, basta rodar 'npm install' novamente para reinstalar.",
+    message: paths.length === 1 ? "1 pasta de um projeto parado." : `${paths.length} pastas de projetos parados.`,
+    note: "Para voltar a um desses projetos, rode npm install na pasta dele.",
     confirmLabel: "Mover para a Lixeira"
   });
   if (!ok) return;
@@ -787,18 +641,16 @@ async function cleanSelectedNodeModules() {
     });
     const data = await res.json();
     if (data.success) {
-      showToast(`${data.removed_count} pasta(s) node_modules na Lixeira (${data.cleaned_formatted}). O espaço é liberado quando ela for esvaziada.`, "success");
+      showToast(`${data.cleaned_formatted} na Lixeira. O espaço volta quando ela for esvaziada.`, "success");
       if (data.errors && data.errors.length) showToast(data.errors[0], "error");
       await loadHistoryStats();
       await scanNodeModulesNow();
     } else {
-      showToast(data.errors && data.errors[0] ? data.errors[0] : "Erro ao limpar node_modules.", "error");
+      showToast(data.errors && data.errors[0] ? data.errors[0] : "Não foi possível mover as pastas.", "error");
     }
   } catch (e) {
-    showToast("Erro ao conectar ao serviço de limpeza.", "error");
+    showToast("Não foi possível mover as pastas.", "error");
   } finally {
-    if (btn) btn.disabled = false;
+    updateNodeModulesFoot();
   }
 }
-
-

@@ -307,7 +307,7 @@ class BenchmarkRunner:
 
             record_action(
                 action_type="benchmark",
-                title="PulseScore Benchmark Concluído",
+                title="Benchmark",
                 details=(
                     f"PulseScore: {pulse_score} pts | CPU: {cpu_score} | RAM: {round(ram_mbs, 1)} MB/s | "
                     f"Disco: {round(read_mbs, 1)} MB/s"

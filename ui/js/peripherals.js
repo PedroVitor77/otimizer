@@ -78,11 +78,11 @@ const mouseSvgMap = {
   4: "m-svg-side5",
 };
 const mouseBtnNames = {
-  0: "Botão Esquerdo (LMB)",
-  1: "Botão do Meio (MMB)",
-  2: "Botão Direito (RMB)",
-  3: "Lateral Voltar (MB4)",
-  4: "Lateral Avançar (MB5)",
+  0: "botão esquerdo",
+  1: "botão do meio",
+  2: "botão direito",
+  3: "lateral de voltar",
+  4: "lateral de avançar",
 };
 
 // Polling Rate state
@@ -132,13 +132,13 @@ function bindMouseTester() {
           pad.classList.add("alert-dc");
           if (chipEl) chipEl.classList.add("warn-dc");
           if (dcBadge) {
-            dcBadge.textContent = `${mouseDcAlerts} double-click${mouseDcAlerts > 1 ? "s" : ""} suspeito${mouseDcAlerts > 1 ? "s" : ""}`;
+            dcBadge.textContent = mouseDcAlerts === 1 ? "1 clique duplo suspeito" : `${mouseDcAlerts} cliques duplos suspeitos`;
             dcBadge.className = "badge badge-amber";
           }
-          if (detailEl) detailEl.textContent = `Alerta: clique duplo rápido detectado (${delta.toFixed(1)} ms) no ${mouseBtnNames[b] || "botão"}!`;
+          if (detailEl) detailEl.textContent = `Clique duplo suspeito (${delta.toFixed(1)} ms) no ${mouseBtnNames[b] || "botão"}`;
         } else {
           pad.classList.remove("alert-dc");
-          if (detailEl) detailEl.textContent = `Switch normal — intervalo de ${delta.toFixed(0)} ms`;
+          if (detailEl) detailEl.textContent = `Normal, intervalo de ${delta.toFixed(0)} ms`;
         }
       } else {
         if (intervalEl) intervalEl.textContent = "Intervalo: primeiro clique";
@@ -171,7 +171,7 @@ function bindMouseTester() {
       if (statEl) statEl.classList.add("active");
 
       const titleEl = document.getElementById("mouse-pad-title");
-      if (titleEl) titleEl.textContent = e.deltaY < 0 ? "Scroll para Cima ↑" : "Scroll para Baixo ↓";
+      if (titleEl) titleEl.textContent = e.deltaY < 0 ? "Roda para cima" : "Roda para baixo";
       clearTimeout(scrollFlashTimer);
       scrollFlashTimer = setTimeout(() => {
         if (upEl) upEl.classList.remove("active");
@@ -265,7 +265,7 @@ function drawMousePollingChart() {
     ctx.fillStyle = "rgba(167, 178, 172, 0.65)";
     ctx.font = "600 12px Manrope, 'Segoe UI', sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("Mova o cursor em círculos aqui para medir o Polling Rate (Hz)", w / 2, h / 2 + 4);
+    ctx.fillText("Mova o cursor em círculos aqui", w / 2, h / 2 + 4);
     return;
   }
 
@@ -319,13 +319,13 @@ function resetMouseTest() {
   if (intEl) intEl.textContent = "Intervalo: -- ms";
   const dcEl = document.getElementById("mouse-dc-badge");
   if (dcEl) {
-    dcEl.textContent = "0 double-clicks suspeitos";
+    dcEl.textContent = "Nenhum clique duplo suspeito";
     dcEl.className = "badge badge-green";
   }
   const titleEl = document.getElementById("mouse-pad-title");
-  if (titleEl) titleEl.textContent = "Clique e role o scroll aqui";
+  if (titleEl) titleEl.textContent = "Clique e use a roda aqui";
   const detEl = document.getElementById("mouse-pad-detail");
-  if (detEl) detEl.textContent = "Testa LMB, RMB, Meio, Laterais (MB4/MB5) e Scroll";
+  if (detEl) detEl.textContent = "Todos os botões, os laterais e a roda";
   updatePollingUi(0);
   drawMousePollingChart();
 }
@@ -345,14 +345,14 @@ function handleReactionClick() {
   if (reactionState === "idle") {
     reactionState = "waiting";
     pad.className = "reaction-pad waiting";
-    title.textContent = "Aguarde o verde...";
-    sub.textContent = "Não clique antes da cor mudar!";
+    title.textContent = "Aguarde o verde";
+    sub.textContent = "Não clique antes de a cor mudar";
     const delay = 1400 + Math.random() * 2400;
     reactionTimer = setTimeout(() => {
       reactionState = "ready";
       reactionStartAt = performance.now();
       pad.className = "reaction-pad ready";
-      title.textContent = "CLIQUE AGORA!";
+      title.textContent = "Clique agora";
       sub.textContent = "Reaja o mais rápido possível";
     }, delay);
   } else if (reactionState === "waiting") {
@@ -360,7 +360,7 @@ function handleReactionClick() {
     reactionTimer = null;
     reactionState = "idle";
     pad.className = "reaction-pad";
-    title.textContent = "Muito cedo!";
+    title.textContent = "Muito cedo";
     sub.textContent = "Você clicou antes da luz verde. Clique para tentar de novo.";
   } else if (reactionState === "ready") {
     const ms = Math.round(performance.now() - reactionStartAt);
@@ -374,9 +374,9 @@ function handleReactionClick() {
     const avgEl = document.getElementById("reaction-avg");
     if (bestEl) bestEl.textContent = `${best} ms`;
     if (avgEl) avgEl.textContent = `${avg} ms`;
-    const rating = ms < 190 ? "Reflexo Pro!" : ms < 250 ? "Muito rápido" : ms < 320 ? "Bom" : "Normal";
+    const rating = ms < 190 ? "Reflexo profissional" : ms < 250 ? "Muito rápido" : ms < 320 ? "Bom" : "Normal";
     title.textContent = `${ms} ms`;
-    sub.textContent = `${rating} — clique novamente para outra rodada`;
+    sub.textContent = `${rating}. Clique para outra rodada.`;
   }
 }
 
@@ -419,7 +419,7 @@ function handleCpsMouseDown(e) {
         }
         if (pad) pad.className = "reaction-pad";
         if (title) title.textContent = `${finalCps.toFixed(1)} CPS`;
-        if (sub) sub.textContent = `${cpsClicks} cliques em 5s — clique para repetir`;
+        if (sub) sub.textContent = `${cpsClicks} cliques em 5 segundos. Clique para repetir.`;
       } else {
         const curCps = (cpsClicks / Math.max(0.1, 5 - rem)).toFixed(1);
         if (title) title.textContent = `${cpsClicks} cliques (${curCps} CPS)`;
@@ -555,16 +555,14 @@ function setKeyboardLayout(mode, btnEl) {
 function toggleKeyboardCapture() {
   kbCaptureEnabled = !kbCaptureEnabled;
   const btn = document.getElementById("btn-kb-capture");
-  if (btn) btn.textContent = kbCaptureEnabled ? "🔒 Captura: Ativa" : "🔓 Captura: Livre";
+  if (btn) btn.textContent = kbCaptureEnabled ? "Liberar atalhos do Windows" : "Capturar todas as teclas";
 }
 
 function isKeyboardTesterCapturing() {
-  const cmdModal = document.getElementById("cmd-modal-backdrop");
-  const modalOpen = cmdModal && !cmdModal.hidden;
   const confirmBackdrop = document.getElementById("modal-backdrop");
   const confirmOpen = confirmBackdrop && !confirmBackdrop.hidden;
   const typingFocused = document.activeElement && document.activeElement.id === "typing-hidden-input";
-  return peripheralsActiveTab && peripheralsSubTab === "sub-periph-keyboard" && kbCaptureEnabled && !modalOpen && !confirmOpen && !typingFocused;
+  return peripheralsActiveTab && peripheralsSubTab === "sub-periph-keyboard" && kbCaptureEnabled && document.activeElement !== searchInput && !confirmOpen && !typingFocused;
 }
 
 function updateKeyboardStats() {
@@ -617,8 +615,7 @@ window.addEventListener("keydown", (e) => {
   }
 
   if (!peripheralsActiveTab || peripheralsSubTab !== "sub-periph-keyboard") return;
-  const cmdModal = document.getElementById("cmd-modal-backdrop");
-  if (cmdModal && !cmdModal.hidden) return;
+  if (document.activeElement === searchInput) return;
 
   const typingFocused = document.activeElement && document.activeElement.id === "typing-hidden-input";
   if (typingFocused && e.key === "Escape") {
@@ -727,7 +724,7 @@ function initTypingGame() {
         if (stage) stage.classList.add("typing-focused");
         const hint = document.getElementById("typing-status-hint");
         if (hint && !typingStarted && !typingFinished) {
-          hint.textContent = "Pronto! Comece a digitar a primeira palavra — Espaço avança";
+          hint.textContent = "Comece a digitar. Espaço avança para a próxima palavra.";
         }
       });
       inp.addEventListener("blur", () => {
@@ -822,7 +819,7 @@ function handleTypingInput(e) {
     typingStarted = true;
     typingStartTime = performance.now();
     const hint = document.getElementById("typing-status-hint");
-    if (hint) hint.textContent = "Digitando... pressione Espaço após cada palavra";
+    if (hint) hint.textContent = "Pressione espaço depois de cada palavra.";
     typingTimerId = setInterval(updateTypingTick, 150);
   }
 
@@ -935,13 +932,13 @@ function finishTypingGame() {
   const head = document.getElementById("typing-result-headline");
   const det = document.getElementById("typing-result-detail");
   const hint = document.getElementById("typing-status-hint");
-  if (hint) hint.textContent = "Tempo esgotado! Clique em Nova rodada para jogar novamente.";
+  if (hint) hint.textContent = "Tempo esgotado. Clique em Nova rodada para jogar de novo.";
   if (head) {
-    const rank = wpm >= 85 ? "Digitação Elite!" : wpm >= 60 ? "Muito Rápido!" : wpm >= 40 ? "Ótimo Ritmo!" : "Rodada Concluída!";
+    const rank = wpm >= 85 ? "Digitação de elite" : wpm >= 60 ? "Muito rápido" : wpm >= 40 ? "Ótimo ritmo" : "Rodada concluída";
     head.textContent = `${rank} ${wpm} PPM (${acc}% de precisão)`;
   }
   if (det) {
-    det.textContent = `${typingCorrectWords} palavras certas · Combo máximo: ${typingMaxCombo} · Duração: ${typingDurationSec}s`;
+    det.textContent = `${typingCorrectWords} palavras certas em ${typingDurationSec} segundos. Maior sequência: ${typingMaxCombo}.`;
   }
   if (banner) banner.hidden = false;
 }
@@ -1134,8 +1131,8 @@ function clearCircularityData() {
   gpCircData.rs.fill(0);
   const lsEl = document.getElementById("gp-ls-circ");
   const rsEl = document.getElementById("gp-rs-circ");
-  if (lsEl) lsEl.textContent = gpCircularityActive ? "Gire 360°..." : "--";
-  if (rsEl) rsEl.textContent = gpCircularityActive ? "Gire 360°..." : "--";
+  if (lsEl) lsEl.textContent = gpCircularityActive ? "Gire 360°" : "--";
+  if (rsEl) rsEl.textContent = gpCircularityActive ? "Gire 360°" : "--";
 }
 
 function toggleCircularityTest() {
@@ -1144,11 +1141,11 @@ function toggleCircularityTest() {
   const btn = document.getElementById("btn-gp-circ");
   if (btn) {
     if (gpCircularityActive) {
-      btn.textContent = "◎ Circularidade: Ativa (Limpar/Parar)";
+      btn.textContent = "Parar teste de circularidade";
       btn.classList.remove("btn-secondary");
       btn.classList.add("btn-boost");
     } else {
-      btn.textContent = "◎ Testar Circularidade";
+      btn.textContent = "Testar circularidade";
       btn.classList.remove("btn-boost");
       btn.classList.add("btn-secondary");
     }
@@ -1283,7 +1280,7 @@ function updateStickMetrics(prefix, x, y, canvasId) {
   if (cEl) {
     cEl.textContent = !gpCircularityActive
       ? "--"
-      : (avgErr === null ? "Gire 360°..." : `${avgErr.toFixed(1)}%`);
+      : (avgErr === null ? "Gire 360°" : `${avgErr.toFixed(1)}%`);
   }
   if (bEl) {
     if (mag <= 5) {
@@ -1441,7 +1438,7 @@ async function testGamepadVibration() {
         weakMagnitude: 0.65,
         strongMagnitude: 0.85,
       });
-      showToast("Pulso de vibração enviado ao controle!", "success");
+      showToast("Vibração enviada ao controle.", "success");
       return;
     } catch (e) {
       // Fallback message below
@@ -1568,7 +1565,7 @@ function applyPixelOverlayColor() {
   const color = PIXEL_TEST_COLORS[pixelColorIdx % PIXEL_TEST_COLORS.length];
   overlay.style.background = color.hex;
   if (hint) {
-    hint.textContent = `Cor: ${color.name} (${pixelColorIdx + 1}/${PIXEL_TEST_COLORS.length}) · Clique / Espaço para avançar · ESC para sair`;
+    hint.textContent = `${color.name}, ${pixelColorIdx + 1} de ${PIXEL_TEST_COLORS.length}. Clique ou espaço avança, Esc sai.`;
   }
 }
 
@@ -1614,7 +1611,7 @@ function playStereoTone(panVal) {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) {
-      showToast("Web Audio não disponível neste ambiente.", "error");
+      showToast("O som não está disponível neste PC.", "error");
       return;
     }
     if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
@@ -1674,9 +1671,9 @@ async function toggleMicTest() {
 
     const data = new Uint8Array(analyser.frequencyBinCount);
     micPeakPct = 0;
-    if (statusEl) statusEl.textContent = "Captando áudio ao vivo — fale algo no microfone";
+    if (statusEl) statusEl.textContent = "Captando. Fale algo no microfone.";
     if (btnEl) {
-      btnEl.textContent = "■ Parar Microfone";
+      btnEl.textContent = "Parar microfone";
       btnEl.classList.remove("btn-primary");
       btnEl.classList.add("btn-danger");
     }
@@ -1726,9 +1723,9 @@ function stopMicTest(silent) {
   const btnEl = document.getElementById("btn-mic-toggle");
   const bar = document.getElementById("mic-level-bar");
   const val = document.getElementById("mic-level-val");
-  if (statusEl) statusEl.textContent = "Inativo — só acessa o microfone ao clicar em testar";
+  if (statusEl) statusEl.textContent = "Desligado. Só liga quando você clicar em testar.";
   if (btnEl) {
-    btnEl.textContent = "🎙️ Testar Microfone";
+    btnEl.textContent = "Testar microfone";
     btnEl.classList.remove("btn-danger");
     btnEl.classList.add("btn-primary");
   }
